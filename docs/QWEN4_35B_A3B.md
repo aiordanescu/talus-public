@@ -7,8 +7,9 @@ the shared expert) and hc low rank 256. Its GGUFs say `general.architecture = qw
 `qwen4exp` engine. Upstream Strata calls this shape `q4_lite` (Strata PR #7774, a CUDA port; several of the details
 below were cross-checked against it).
 
-Status: text only (the vision tower is not loaded), C++ data plane, gfx1151 only measured. Not a release model: it
-has not been through the quality gates in [METHODOLOGY.md](METHODOLOGY.md).
+Status: text and images (unsloth's `mmproj-BF16.gguf` with strata-vision, see [VISION.md](VISION.md)), C++ data
+plane, gfx1151 only measured. Not a release model: it has not been through the quality gates in
+[METHODOLOGY.md](METHODOLOGY.md).
 
 ## One build, one shape
 

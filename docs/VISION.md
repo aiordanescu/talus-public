@@ -1,7 +1,9 @@
-# Image input for Qwen3.8-Flash-Next (strata-vision + GENI)
+# Image input for Qwen3.8-Flash-Next and Qwen4-35B-A3B (strata-vision + GENI)
 
 This is the `strix` branch of aiordanescu/talus-public: `qwen4-35b-a3b` (the loop adapter of `looped-qwen` plus
-Qwen4-35B-A3B) with image input merged in.
+Qwen4-35B-A3B) with image input merged in. Both models take images: their projectors are both `qwen3vl_merger`
+(unsloth's `mmproj-BF16.gguf`), and the GENI path reads its width, M-RoPE sections (11/11/10/0) and `<|image_pad|>` id
+(248056) from the model, so the same engine code serves Flash-Next (n_embd 2560) and Qwen4-35B-A3B (2048).
 
 ## Credit
 
@@ -65,6 +67,7 @@ Every image that cannot be used gets a 400, never an answer without the picture.
 }
 ```
 
+For Qwen4-35B-A3B, `mmproj` is its own projector and `model` its GGUF (`Qwen4-35B-A3B-UD-IQ4_XS-talus.gguf`).
 Only `exe`, `mmproj` and `model` are required; `model` is opened vocab-only. `flash_attn` is always passed, and
 defaults to `on`. Left to itself, strata-vision turns flash attention off on AVX-512 builds, and the encoder then
 needs 12-18 GB instead of ~1.7 GiB.
@@ -74,11 +77,15 @@ when the block is present.
 
 ## Build (gfx1151 box, ROCm 7.14.1)
 
-The encoder builds against llama.cpp at the engine's pin (`3cf03257f219afbe7334045ff7c6a06ac68c627d`, the same tree
-`-DSTRATA_GGML_DIR` takes). It builds portable by default (AVX2 baseline, static, CPU only):
+The encoder builds against a newer llama.cpp than the engine's pin: `a4e5552dbbb8128d5a3335b7dafba40a45a24eac`
+(master, 2026-12-04). The pin (`3cf03257f219afbe7334045ff7c6a06ac68c627d`, the tree `-DSTRATA_GGML_DIR` takes) refuses
+Qwen4-35B-A3B's vocabulary (`unknown pre-tokenizer type: 'qwen4'`), and the encoder opens the model's GGUF vocab-only.
+`strata_vision.cpp` builds unchanged against it, and one encoder serves both models: on Flash-Next's projector its
+embeddings match the pin's build (cosine 0.99997 on a test picture). It builds portable by default (AVX2 baseline,
+static, CPU only):
 
 ```
-cmake -S tools/vision -B build-vision -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLAMA_DIR=<llama.cpp at the pin>
+cmake -S tools/vision -B build-vision -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLAMA_DIR=<llama.cpp at a4e5552>
 cmake --build build-vision --target strata-vision      # -> build-vision/bin/strata-vision
 ```
 
