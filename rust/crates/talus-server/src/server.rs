@@ -288,7 +288,7 @@ impl ServiceState {
                 JsonValue::obj(vec![
                     ("model", JsonValue::from(self.config.model_name.as_str())),
                     ("max_context", JsonValue::from(self.reported_ctx())),
-                    ("images", JsonValue::from(false)),
+                    ("images", JsonValue::from(self.vision.is_some())),
                     ("health", self.engine_health_json(&health)),
                 ]),
             ),
@@ -1598,7 +1598,7 @@ fn early_reply(
             ("max_context", JsonValue::from(state.reported_ctx())),
             ("context", JsonValue::from(state.reported_ctx())),
             ("model", JsonValue::from(state.config.model_name.as_str())),
-            ("images", JsonValue::from(false)),
+            ("images", JsonValue::from(state.vision.is_some())),
             ("api_key", JsonValue::from(state.config.api_key.is_some())),
             ("image_generation", JsonValue::from(false)),
             ("loaded", JsonValue::from(loaded)),
@@ -1705,7 +1705,11 @@ fn handle_get(
                     JsonValue::obj(vec![
                         (
                             "input_modalities",
-                            JsonValue::Array(vec![JsonValue::from("text")]),
+                            JsonValue::Array(if state.vision.is_some() {
+                                vec![JsonValue::from("text"), JsonValue::from("image")]
+                            } else {
+                                vec![JsonValue::from("text")]
+                            }),
                         ),
                         (
                             "output_modalities",
@@ -1819,7 +1823,7 @@ fn handle_get(
                 (
                     "modalities",
                     JsonValue::obj(vec![
-                        ("vision", JsonValue::from(false)),
+                        ("vision", JsonValue::from(state.vision.is_some())),
                         ("audio", JsonValue::from(false)),
                     ]),
                 ),

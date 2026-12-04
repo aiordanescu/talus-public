@@ -192,11 +192,15 @@ impl VisionEncoder {
             *guard = None;
             return Err("the image could not be read: the vision encoder stopped".to_string());
         }
+        if let Some(detail) = line.strip_prefix("ERR") {
+            // strata-vision answers ERR for this picture (not an image, a format stb_image does not read) and keeps
+            // serving: keep it, so the next picture does not wait for the mmproj to load again
+            return Err(format!("the image could not be read: {}", detail.trim()));
+        }
         if !line.starts_with("OK") {
-            // a dead encoder must not poison the next request: drop it
+            // anything else means the encoder is out of step: drop it so the next request starts a fresh one
             *guard = None;
-            let detail = if line.len() > 3 { line[3..].to_string() } else { line.clone() };
-            return Err(format!("the image could not be read: {detail}"));
+            return Err(format!("the image could not be read: unexpected encoder reply {line:?}"));
         }
         let n: usize = line
             .split_whitespace()
