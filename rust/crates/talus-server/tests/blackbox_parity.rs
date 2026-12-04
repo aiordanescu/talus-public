@@ -488,6 +488,8 @@ for line in sys.stdin:
 
     let req = GenerateRequest {
         prompt_ids: vec![1, 2, 3, 4, 5],
+        embeddings: None,
+        img_keys: None,
         max_new_tokens: 16,
         sampling: SamplingParams::default(),
         stop_tokens: vec![],

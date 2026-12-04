@@ -324,10 +324,55 @@ fn is_image_part(p: &JsonValue, t: &str) -> bool {
     t == "image_url" || t == "input_image" || p.contains_key("image_url")
 }
 
-/// Marker run emitted for an image part when vision is enabled; the server's
-/// `expand_vision_markers` rewrites it to the encoded image's real
-/// `<|vision_start|>…<|image_pad|>…<|vision_end|>` token run.
-pub const IMAGE_PART_MARK: &str = "\u{F0E03}\u{F0E04}\u{F0E05}";
+/// The one character that stands for an image part in the rendered prompt when vision is enabled. The server splits
+/// the prompt there and puts the image's `<|vision_start|>`, `<|image_pad|>` x n, `<|vision_end|>` ids in at token
+/// level (`render_and_encode_chat`), so no user text is ever tokenized with its control tokens live. It is not one of
+/// the literal-tag markers of `talus_text::literal_tags` (U+F0E01.., which stand for tags a user typed, among them the
+/// vision tags themselves), and a prompt whose count of it differs from its image count is refused.
+pub const IMAGE_MARK: char = '\u{10FFFD}';
+pub const IMAGE_PART_MARK: &str = "\u{10FFFD}";
+
+/// The URL of an image part: `image_url: {"url": ...}` (chat completions) or `image_url: "..."` (the string form some
+/// clients and `input_image` send).
+pub fn image_part_url(p: &JsonValue) -> Option<&str> {
+    match p.get("image_url") {
+        Some(JsonValue::Str(s)) => Some(s.as_str()),
+        Some(u) => u.get_str("url"),
+        None => None,
+    }
+}
+
+/// The request's image URLs in the order `openai_to_messages(req, true)` puts their markers in the prompt (system and
+/// developer messages take no images; they are refused there).
+pub fn openai_image_urls(req: &JsonValue) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    let Some(msgs) = req.get("messages").and_then(|v| v.as_array()) else {
+        return Ok(out);
+    };
+    for m in msgs {
+        let role = m.get_str("role").unwrap_or("");
+        if role == "system" || role == "developer" {
+            continue;
+        }
+        let Some(JsonValue::Array(parts)) = m.get("content") else {
+            continue;
+        };
+        for p in parts {
+            if !p.is_object() {
+                continue;
+            }
+            let t = p.get_str("type").unwrap_or("text");
+            if t == "text" || t == "input_text" || t == "output_text" || p.contains_key("text") {
+                continue;
+            }
+            if is_image_part(p, t) {
+                let url = image_part_url(p).ok_or_else(|| "image part is missing image_url.url".to_string())?;
+                out.push(url.to_string());
+            }
+        }
+    }
+    Ok(out)
+}
 
 /// `text_of_content`, but image parts become the vision marker run instead of a 400.
 fn text_of_content_marking_images(content: Option<&JsonValue>) -> Result<String, String> {

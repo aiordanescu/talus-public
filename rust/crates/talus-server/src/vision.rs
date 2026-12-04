@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 
@@ -21,6 +21,11 @@ pub struct VisionConfig {
     pub mmproj: PathBuf,
     pub model: PathBuf,
     pub max_tokens: Option<usize>,
+    pub min_tokens: Option<usize>,
+    pub threads: Option<usize>,
+    /// always passed as `--flash-attn` (see config::VisionBlock::flash_attn)
+    pub flash_attn: String,
+    pub fetch_urls: bool,
 }
 
 pub struct EncodedImage {
@@ -51,7 +56,13 @@ pub struct VisionEncoder {
     // image-bytes hash -> (sve path, token count); the encoder caches on its side too
     cache: Mutex<HashMap<String, (PathBuf, usize)>>,
     cache_order: Mutex<Vec<String>>,
+    /// combined GENI files, oldest first; only the newest few are kept (one request runs at a time)
+    combined_order: Mutex<Vec<PathBuf>>,
 }
+
+/// Combined embeddings files kept on disk. The engine reads a request's file while that request runs, and requests
+/// run one at a time, so a handful is plenty; without a bound every distinct picture set stayed in the temp folder.
+const COMBINED_KEEP: usize = 8;
 
 fn sha1_hex(data: &[u8]) -> String {
     // a tiny FNV-based key is enough: it only names the cache entry, it is not security
@@ -73,23 +84,42 @@ impl VisionEncoder {
             proc: Mutex::new(None),
             cache: Mutex::new(HashMap::new()),
             cache_order: Mutex::new(Vec::new()),
+            combined_order: Mutex::new(Vec::new()),
         })
     }
 
+    /// Whether http(s) image URLs may be fetched (run config `vision.fetch_urls`).
+    pub fn fetch_urls(&self) -> bool {
+        self.config.fetch_urls
+    }
+
     fn spawn(&self) -> Result<EncoderProc, String> {
-        let args = [
-            self.config.exe.as_os_str().to_string_lossy().to_string(),
+        let mut args: Vec<String> = vec![
             "--mmproj".into(),
             self.config.mmproj.as_os_str().to_string_lossy().to_string(),
             "--model".into(),
             self.config.model.as_os_str().to_string_lossy().to_string(),
+            // explicit: strata-vision's own default turns flash attention off on AVX-512 builds (#7 review)
+            "--flash-attn".into(),
+            self.config.flash_attn.clone(),
         ];
+        for (flag, v) in [
+            ("--threads", self.config.threads),
+            ("--max-tokens", self.config.max_tokens),
+            ("--min-tokens", self.config.min_tokens),
+        ] {
+            if let Some(n) = v {
+                args.push(flag.into());
+                args.push(n.to_string());
+            }
+        }
         let mut cmd = Command::new(&self.config.exe);
-        cmd.args(&args[1..])
+        // the encoder's stderr (load time, warnings; never request text) goes to the server's log
+        cmd.args(&args)
             .current_dir(&self.dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::inherit());
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("vision encoder spawn failed: {e}"))?;
@@ -204,13 +234,26 @@ impl VisionEncoder {
         }
         let name = format!("combined-{}.sve", sha1_hex(&hash_input));
         let combined = self.dir.join(&name);
+        {
+            let mut order = self.combined_order.lock().unwrap();
+            order.retain(|p| p != &combined);
+            order.push(combined.clone());
+            while order.len() > COMBINED_KEEP {
+                let _ = std::fs::remove_file(order.remove(0));
+            }
+        }
         if combined.exists() {
             return Ok(combined);
         }
-        let mut out = std::fs::File::create(&combined)?;
-        for b in &blobs {
-            std::io::Write::write_all(&mut out, b)?;
+        // write then rename, so the engine never reads a half-written file under the final name
+        let tmp = self.dir.join(format!("{name}.part"));
+        {
+            let mut out = std::fs::File::create(&tmp)?;
+            for b in &blobs {
+                std::io::Write::write_all(&mut out, b)?;
+            }
         }
+        std::fs::rename(&tmp, &combined)?;
         Ok(combined)
     }
 
@@ -301,11 +344,27 @@ pub fn encoder_from_config(cfg: &crate::config::ServerConfig) -> Option<std::syn
         mmproj: std::path::PathBuf::from(&v.mmproj),
         model: std::path::PathBuf::from(&v.model),
         max_tokens: v.max_tokens,
+        min_tokens: v.min_tokens,
+        threads: v.threads,
+        flash_attn: v.flash_attn.clone(),
+        fetch_urls: v.fetch_urls,
     };
     match VisionEncoder::new(config) {
         Ok(e) => {
-            eprintln!("[vision] encoder configured (lazy start on first image)");
-            Some(std::sync::Arc::new(e))
+            let e = std::sync::Arc::new(e);
+            if cfg.mock_mode {
+                eprintln!("[vision] encoder configured (starts on the first image)");
+            } else {
+                // start it now, off the request path: the first picture then does not wait for the mmproj to load.
+                // A failed start is retried by the first image request (ensure), which reports the error.
+                eprintln!("[vision] encoder configured, starting it ({})", v.exe);
+                let bg = std::sync::Arc::clone(&e);
+                std::thread::spawn(move || match bg.ensure() {
+                    Ok(()) => eprintln!("[vision] encoder ready"),
+                    Err(err) => eprintln!("[vision] {err}"),
+                });
+            }
+            Some(e)
         }
         Err(e) => {
             eprintln!("[vision] encoder unavailable ({e}); running text-only");

@@ -31,12 +31,23 @@ pub const DEFERRED_FEATURES: &[(&str, &str)] = &[
 /// buffers that waiting clients (agents with parallel tool calls, the TUI, health checks) can hold.
 pub const DEFAULT_MAX_CONNECTIONS: usize = 64;
 
+/// The run config's optional `"vision"` block (Strata's format): the `strata-vision` image encoder.
 #[derive(Clone, Debug)]
 pub struct VisionBlock {
     pub exe: String,
     pub mmproj: String,
     pub model: String,
+    /// `--max-tokens` / `--min-tokens` for the encoder (image token budget); None = the mmproj's own.
     pub max_tokens: Option<usize>,
+    pub min_tokens: Option<usize>,
+    /// Encoder CPU threads (`"threads"`); None = strata-vision's default (one per core).
+    pub threads: Option<usize>,
+    /// `--flash-attn` for the encoder (`"flash_attn"`: on|off|auto), default "on". Always passed: left to strata-vision,
+    /// a build with AVX-512 turns it off, and the encoder then needs 12-18 GB instead of ~1.7 GiB (#7 review).
+    pub flash_attn: String,
+    /// Fetch http(s) image URLs (`"fetch_urls": true`, needs curl). Off by default: the server would fetch any URL a
+    /// client names. Without it an http(s) image gets a 400 and clients send base64 data: URLs.
+    pub fetch_urls: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -208,7 +219,21 @@ impl ServerConfig {
                 v.get_str("model").unwrap_or("").to_string(),
             );
             if !exe.is_empty() && !mmproj.is_empty() && !model.is_empty() {
-                cfg.vision = Some(VisionBlock { exe, mmproj, model, max_tokens: None });
+                let num = |k: &str| v.get_i64(k).filter(|n| *n > 0).map(|n| n as usize);
+                let flash_attn = match v.get_str("flash_attn").unwrap_or("on") {
+                    f @ ("on" | "off" | "auto") => f.to_string(),
+                    other => return Err(format!("vision.flash_attn: expected on, off or auto, got {other:?}")),
+                };
+                cfg.vision = Some(VisionBlock {
+                    exe,
+                    mmproj,
+                    model,
+                    max_tokens: num("max_tokens"),
+                    min_tokens: num("min_tokens"),
+                    threads: num("threads"),
+                    flash_attn,
+                    fetch_urls: v.get_bool("fetch_urls") == Some(true),
+                });
             }
         }
 
@@ -574,6 +599,13 @@ impl ServerConfig {
                     }
                 }
             }
+        }
+
+        // A "vision" block needs an engine started with --vision (it refuses GENI otherwise): add it, as
+        // serve/server.py does (#1322), before --serve so the engine's own argument order is kept.
+        if cfg.vision.is_some() && !cfg.engine_args.iter().any(|a| a == "--vision") {
+            let at = cfg.engine_args.iter().position(|a| a == "--serve").unwrap_or(cfg.engine_args.len());
+            cfg.engine_args.insert(at, "--vision".to_string());
         }
 
         // Parse "env" object and "lib_dirs" array (matching serve/runconfig.py)

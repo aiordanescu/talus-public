@@ -558,6 +558,8 @@ pub trait Engine: Send + Sync {
 struct MockState {
     turn: usize,
     last_prompt: Vec<u32>,
+    /// the last request's GENI parts (embeddings file, img_keys), for the vision tests
+    last_images: (Option<String>, Option<String>),
     /// Multi-conversation prefix cache history (snapshots of prompt and prompt+reply).
     cache_snapshots: Vec<Vec<u32>>,
     saved_slots: HashMap<PathBuf, Vec<u32>>,
@@ -655,6 +657,7 @@ impl ScriptedMockEngine {
             state: Mutex::new(MockState {
                 turn: 0,
                 last_prompt: Vec::new(),
+                last_images: (None, None),
                 cache_snapshots: Vec::new(),
                 saved_slots: HashMap::new(),
             }),
@@ -722,6 +725,11 @@ impl ScriptedMockEngine {
 
     pub fn last_prompt(&self) -> Vec<u32> {
         self.state.lock().unwrap().last_prompt.clone()
+    }
+
+    /// The last generate request's (embeddings file, img_keys): what a real engine gets on the GENI line.
+    pub fn last_images(&self) -> (Option<String>, Option<String>) {
+        self.state.lock().unwrap().last_images.clone()
     }
 
     fn compute_reused(prompt_ids: &[u32], snapshots: &[Vec<u32>]) -> usize {
@@ -1091,6 +1099,7 @@ impl Engine for ScriptedMockEngine {
             let scripts = self.scripts.lock().unwrap();
             let mut st = self.state.lock().unwrap();
             st.last_prompt = req.prompt_ids.clone();
+            st.last_images = (req.embeddings.clone(), req.img_keys.clone());
             *self.last_json_schema.lock().unwrap() = req.sampling.json_schema.clone();
 
             let fixed = *self.fixed_cache_n.lock().unwrap();
