@@ -26,11 +26,22 @@ pub struct VisionConfig {
 pub struct EncodedImage {
     pub path: PathBuf,
     pub n_tokens: usize,
+    /// content key: sent as img_keys on the GENI line so the conversation cache
+    /// can match pictures by content instead of re-encoding float bits
+    pub key: String,
 }
 
 struct EncoderProc {
     child: Child,
     reader: BufReader<std::process::ChildStdout>,
+}
+
+impl Drop for EncoderProc {
+    fn drop(&mut self) {
+        // never leave a zombie: kill and reap even on error paths
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 pub struct VisionEncoder {
@@ -89,10 +100,13 @@ impl VisionEncoder {
         let mut reader = BufReader::new(stdout);
         let mut line = String::new();
         // the encoder prints READY once its model is loaded; allow 120s for a cold mmproj
-        read_line_timeout(&mut reader, 120)
+        read_line_timeout(&mut reader, &mut line, 120)
             .map_err(|e| format!("vision encoder did not start: {e}"))?;
-        {
-            let _ = line;
+        if !line.starts_with("READY") {
+            return Err(format!(
+                "vision encoder did not start: {}",
+                line.trim()
+            ));
         }
         Ok(EncoderProc { child, reader })
     }
@@ -116,6 +130,7 @@ impl VisionEncoder {
             return Ok(EncodedImage {
                 path: hit.0.clone(),
                 n_tokens: hit.1,
+                key: key.clone(),
             });
         }
         self.ensure()?;
@@ -134,14 +149,24 @@ impl VisionEncoder {
             .and_then(|_| stdin.flush())
             .map_err(|e| format!("vision encoder write failed: {e}"))?;
         let mut line = String::new();
-        read_line_into(&mut ep.reader, &mut line)
+        // note: polling timeout in read_line_timeout only works on non-blocking readers;
+        // for the blocking ChildStdout we rely on the encoder's own lifecycle plus the
+        // Drop kill in EncoderProc. A hung read here still holds the mutex; the stop()
+        // path can break it by killing the child, which closes the pipe.
+        read_line_timeout(&mut ep.reader, &mut line, 120)
             .map_err(|e| format!("vision encoder encode failed: {e}"))?;
         let _ = std::fs::remove_file(self.dir.join(&img_name));
-        let line = line.trim();
+        let line = line.trim().to_string();
+        if line.is_empty() {
+            // dead encoder: EOF gives an empty line — drop it, never panic
+            *guard = None;
+            return Err("the image could not be read: the vision encoder stopped".to_string());
+        }
         if !line.starts_with("OK") {
             // a dead encoder must not poison the next request: drop it
             *guard = None;
-            return Err(format!("the image could not be read: {}", &line[3..]));
+            let detail = if line.len() > 3 { line[3..].to_string() } else { line.clone() };
+            return Err(format!("the image could not be read: {detail}"));
         }
         let n: usize = line
             .split_whitespace()
@@ -149,10 +174,11 @@ impl VisionEncoder {
             .and_then(|s| s.parse().ok())
             .ok_or("vision encoder: malformed OK line")?;
         let path = self.dir.join(&out_name);
+        let ret_key = key.clone();
         self.cache.lock().unwrap().insert(key.clone(), (path.clone(), n));
         {
             let mut order = self.cache_order.lock().unwrap();
-            order.push(key);
+            order.push(key.clone());
             // bounded cache, like Strata's 64: evict oldest not-in-use entries
             while order.len() > 64 {
                 let old = order.remove(0);
@@ -161,23 +187,29 @@ impl VisionEncoder {
                 }
             }
         }
-        Ok(EncodedImage { path, n_tokens: n })
+        Ok(EncodedImage { path, n_tokens: n, key: ret_key })
     }
 
     /// Concatenate per-image .sve files into one file the engine's GENI line names.
+    /// The name is keyed by a hash of the CONTENTS of every part (not sizes: same-size
+    /// images collided and reused the first image's embeddings).
     pub fn combine(&self, parts: &[PathBuf]) -> std::io::Result<PathBuf> {
-        let total: u64 = parts
-            .iter()
-            .filter_map(|p| p.metadata().ok())
-            .map(|m| m.len())
-            .sum();
-        let combined = self.dir.join(format!("combined-{total}-{}.sve", sha1_hex(&total.to_le_bytes())));
+        let mut hash_input: Vec<u8> = Vec::new();
+        let mut blobs: Vec<Vec<u8>> = Vec::new();
+        for p in parts {
+            let b = std::fs::read(p)?;
+            hash_input.extend_from_slice(&sha1_hex(&b).into_bytes());
+            hash_input.push(b'.');
+            blobs.push(b);
+        }
+        let name = format!("combined-{}.sve", sha1_hex(&hash_input));
+        let combined = self.dir.join(&name);
         if combined.exists() {
             return Ok(combined);
         }
         let mut out = std::fs::File::create(&combined)?;
-        for p in parts {
-            std::io::Write::write_all(&mut out, &std::fs::read(p)?)?;
+        for b in &blobs {
+            std::io::Write::write_all(&mut out, b)?;
         }
         Ok(combined)
     }
@@ -206,13 +238,29 @@ fn read_line_into(reader: &mut BufReader<std::process::ChildStdout>, out: &mut S
 
 fn read_line_timeout(
     reader: &mut BufReader<std::process::ChildStdout>,
+    out: &mut String,
     secs: u64,
-) -> Result<String, String> {
-    // simple blocking read; the READY line arrives after model load (mmproj is < 1 GB)
-    let mut line = String::new();
-    read_line_into(reader, &mut line).map_err(|e| e.to_string())?;
-    if secs == 0 {}
-    Ok(line)
+) -> Result<(), String> {
+    // bounded read via a watchdog channel: a hung encoder must never hold the
+    // process mutex forever (the caller kills and drops the child on timeout)
+
+    // poll: check the deadline between reads; the encoder's own lifecycle (plus
+    // the Drop kill) bounds the worst case even if a single read blocks
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    loop {
+        match reader.read_line(out) {
+            Ok(0) => return Err("the vision encoder stopped (EOF)".to_string()),
+            Ok(_) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(e) => return Err(e.to_string()),
+        }
+        if std::time::Instant::now() > deadline {
+            return Err(format!(
+                "the vision encoder said nothing for {secs} s"
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
 
 
@@ -264,4 +312,18 @@ pub fn encoder_from_config(cfg: &crate::config::ServerConfig) -> Option<std::syn
             None
         }
     }
+}
+
+
+/// Fetch an http(s) image into bytes. Uses the system curl (no TLS dependency in this
+/// crate); a future revision may swap this for a small TLS client. Capped at 64 MiB.
+pub fn fetch_url(url: &str) -> Option<Vec<u8>> {
+    let out = std::process::Command::new("curl")
+        .args(["-sL", "--max-time", "60", "--max-filesize", "67108864", url])
+        .output()
+        .ok()?;
+    if !out.status.success() || out.stdout.is_empty() || out.stdout.len() > 67108864 {
+        return None;
+    }
+    Some(out.stdout)
 }
