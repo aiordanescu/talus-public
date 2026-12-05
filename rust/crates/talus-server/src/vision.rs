@@ -133,10 +133,7 @@ impl VisionEncoder {
         read_line_timeout(&mut reader, &mut line, 120)
             .map_err(|e| format!("vision encoder did not start: {e}"))?;
         if !line.starts_with("READY") {
-            return Err(format!(
-                "vision encoder did not start: {}",
-                line.trim()
-            ));
+            return Err(format!("vision encoder did not start: {}", line.trim()));
         }
         Ok(EncoderProc { child, reader })
     }
@@ -170,11 +167,7 @@ impl VisionEncoder {
             .map_err(|e| format!("vision temp write failed: {e}"))?;
         let mut guard = self.proc.lock().unwrap();
         let ep = guard.as_mut().ok_or("vision encoder gone")?;
-        let stdin = ep
-            .child
-            .stdin
-            .as_mut()
-            .ok_or("vision encoder stdin gone")?;
+        let stdin = ep.child.stdin.as_mut().ok_or("vision encoder stdin gone")?;
         writeln!(stdin, "ENC {img_name} {out_name}")
             .and_then(|_| stdin.flush())
             .map_err(|e| format!("vision encoder write failed: {e}"))?;
@@ -200,7 +193,9 @@ impl VisionEncoder {
         if !line.starts_with("OK") {
             // anything else means the encoder is out of step: drop it so the next request starts a fresh one
             *guard = None;
-            return Err(format!("the image could not be read: unexpected encoder reply {line:?}"));
+            return Err(format!(
+                "the image could not be read: unexpected encoder reply {line:?}"
+            ));
         }
         let n: usize = line
             .split_whitespace()
@@ -209,7 +204,10 @@ impl VisionEncoder {
             .ok_or("vision encoder: malformed OK line")?;
         let path = self.dir.join(&out_name);
         let ret_key = key.clone();
-        self.cache.lock().unwrap().insert(key.clone(), (path.clone(), n));
+        self.cache
+            .lock()
+            .unwrap()
+            .insert(key.clone(), (path.clone(), n));
         {
             let mut order = self.cache_order.lock().unwrap();
             order.push(key.clone());
@@ -221,7 +219,11 @@ impl VisionEncoder {
                 }
             }
         }
-        Ok(EncodedImage { path, n_tokens: n, key: ret_key })
+        Ok(EncodedImage {
+            path,
+            n_tokens: n,
+            key: ret_key,
+        })
     }
 
     /// Concatenate per-image .sve files into one file the engine's GENI line names.
@@ -279,7 +281,10 @@ impl Drop for VisionEncoder {
     }
 }
 
-fn read_line_into(reader: &mut BufReader<std::process::ChildStdout>, out: &mut String) -> std::io::Result<usize> {
+fn read_line_into(
+    reader: &mut BufReader<std::process::ChildStdout>,
+    out: &mut String,
+) -> std::io::Result<usize> {
     reader.read_line(out)
 }
 
@@ -302,14 +307,11 @@ fn read_line_timeout(
             Err(e) => return Err(e.to_string()),
         }
         if std::time::Instant::now() > deadline {
-            return Err(format!(
-                "the vision encoder said nothing for {secs} s"
-            ));
+            return Err(format!("the vision encoder said nothing for {secs} s"));
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
 }
-
 
 /// Standard base64 (payload of data: URLs). Returns None on any non-base64 byte.
 pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
@@ -323,7 +325,10 @@ pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
             _ => None,
         }
     }
-    let cleaned: Vec<u8> = s.bytes().filter(|b| *b != b'\n' && *b != b'\r' && *b != b'=' && *b != b' ').collect();
+    let cleaned: Vec<u8> = s
+        .bytes()
+        .filter(|b| *b != b'\n' && *b != b'\r' && *b != b'=' && *b != b' ')
+        .collect();
     let mut out = Vec::with_capacity(cleaned.len() * 3 / 4);
     let mut acc: u32 = 0;
     let mut bits = 0u32;
@@ -341,7 +346,9 @@ pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
 /// Build the encoder from the config's optional "vision" block (Strata format:
 /// {"exe": ..., "mmproj": ..., "model": ...}). Any failure -> None (text-only, exactly
 /// the behavior without this feature).
-pub fn encoder_from_config(cfg: &crate::config::ServerConfig) -> Option<std::sync::Arc<VisionEncoder>> {
+pub fn encoder_from_config(
+    cfg: &crate::config::ServerConfig,
+) -> Option<std::sync::Arc<VisionEncoder>> {
     let v = cfg.vision.as_ref()?;
     let config = VisionConfig {
         exe: std::path::PathBuf::from(&v.exe),
@@ -376,7 +383,6 @@ pub fn encoder_from_config(cfg: &crate::config::ServerConfig) -> Option<std::syn
         }
     }
 }
-
 
 /// Fetch an http(s) image into bytes. Uses the system curl (no TLS dependency in this
 /// crate); a future revision may swap this for a small TLS client. Capped at 64 MiB.

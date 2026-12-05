@@ -222,7 +222,11 @@ impl ServerConfig {
                 let num = |k: &str| v.get_i64(k).filter(|n| *n > 0).map(|n| n as usize);
                 let flash_attn = match v.get_str("flash_attn").unwrap_or("on") {
                     f @ ("on" | "off" | "auto") => f.to_string(),
-                    other => return Err(format!("vision.flash_attn: expected on, off or auto, got {other:?}")),
+                    other => {
+                        return Err(format!(
+                            "vision.flash_attn: expected on, off or auto, got {other:?}"
+                        ))
+                    }
                 };
                 cfg.vision = Some(VisionBlock {
                     exe,
@@ -604,7 +608,11 @@ impl ServerConfig {
         // A "vision" block needs an engine started with --vision (it refuses GENI otherwise): add it, as
         // serve/server.py does (#1322), before --serve so the engine's own argument order is kept.
         if cfg.vision.is_some() && !cfg.engine_args.iter().any(|a| a == "--vision") {
-            let at = cfg.engine_args.iter().position(|a| a == "--serve").unwrap_or(cfg.engine_args.len());
+            let at = cfg
+                .engine_args
+                .iter()
+                .position(|a| a == "--serve")
+                .unwrap_or(cfg.engine_args.len());
             cfg.engine_args.insert(at, "--vision".to_string());
         }
 

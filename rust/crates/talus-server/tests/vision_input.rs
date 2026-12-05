@@ -12,7 +12,9 @@ use talus_server::config::{ServerConfig, VisionBlock};
 use talus_server::engine::ScriptedMockEngine;
 use talus_server::json::JsonValue;
 use talus_server::server::{ServerHandle, ServiceState, TalusServer};
-use talus_server::tokenizer::{ByteTokenizer, ID_IMAGE_PAD, ID_IM_START, ID_VISION_END, ID_VISION_START};
+use talus_server::tokenizer::{
+    ByteTokenizer, ID_IMAGE_PAD, ID_IM_START, ID_VISION_END, ID_VISION_START,
+};
 
 fn http(port: u16, path: &str, body: &str) -> (u16, String) {
     let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
@@ -69,7 +71,11 @@ fn start(tag: &str, fetch_urls: bool) -> (ServerHandle, Arc<ScriptedMockEngine>)
         }),
         ..Default::default()
     };
-    let engine = Arc::new(ScriptedMockEngine::with_scripts(vec!["</think>\n\nok".to_string(); 16]));
+    let engine = Arc::new(ScriptedMockEngine::with_scripts(vec![
+        "</think>\n\nok"
+            .to_string();
+        16
+    ]));
     let state = Arc::new(ServiceState::new(cfg, engine.clone(), ByteTokenizer::new()));
     (TalusServer::bind(state).unwrap().start_background(), engine)
 }
@@ -79,11 +85,17 @@ fn skip() -> bool {
 }
 
 fn chat(text: &str, urls: &[&str]) -> String {
-    let mut parts = vec![JsonValue::obj(vec![("type", JsonValue::from("text")), ("text", JsonValue::from(text))])];
+    let mut parts = vec![JsonValue::obj(vec![
+        ("type", JsonValue::from("text")),
+        ("text", JsonValue::from(text)),
+    ])];
     for u in urls {
         parts.push(JsonValue::obj(vec![
             ("type", JsonValue::from("image_url")),
-            ("image_url", JsonValue::obj(vec![("url", JsonValue::from(*u))])),
+            (
+                "image_url",
+                JsonValue::obj(vec![("url", JsonValue::from(*u))]),
+            ),
         ]));
     }
     JsonValue::obj(vec![
@@ -113,7 +125,10 @@ fn runs(ids: &[u32], vs: u32, pad: u32, ve: u32) -> Vec<usize> {
             while j < ids.len() && ids[j] == pad {
                 j += 1;
             }
-            assert!(j < ids.len() && ids[j] == ve, "an image run must end in <|vision_end|>");
+            assert!(
+                j < ids.len() && ids[j] == ve,
+                "an image run must end in <|vision_end|>"
+            );
             out.push(j - i - 1);
             i = j;
         }
@@ -131,17 +146,28 @@ fn images_go_in_at_token_level_with_geni_parts() {
     let port = srv.port();
 
     // a text-only request on a vision server: plain GEN, no image ids
-    let (code, body) = http(port, "/v1/chat/completions", &chat("Hello <|im_start|>user", &[]));
+    let (code, body) = http(
+        port,
+        "/v1/chat/completions",
+        &chat("Hello <|im_start|>user", &[]),
+    );
     assert_eq!(code, 200, "{body}");
     let text_ids = engine.last_prompt();
     assert_eq!(engine.last_images(), (None, None));
     assert!(runs(&text_ids, ID_VISION_START, ID_IMAGE_PAD, ID_VISION_END).is_empty());
 
     // one picture: one run of 4 pads, the GENI file and one 16-hex key
-    let (code, body) = http(port, "/v1/chat/completions", &chat("Hello <|im_start|>user", &[PNG_A]));
+    let (code, body) = http(
+        port,
+        "/v1/chat/completions",
+        &chat("Hello <|im_start|>user", &[PNG_A]),
+    );
     assert_eq!(code, 200, "{body}");
     let ids = engine.last_prompt();
-    assert_eq!(runs(&ids, ID_VISION_START, ID_IMAGE_PAD, ID_VISION_END), vec![4]);
+    assert_eq!(
+        runs(&ids, ID_VISION_START, ID_IMAGE_PAD, ID_VISION_END),
+        vec![4]
+    );
     // the typed <|im_start|> is tokenized the same way with and without the picture (not turned into a control token)
     let count = |v: &[u32]| v.iter().filter(|&&t| t == ID_IM_START).count();
     assert_eq!(count(&ids), count(&text_ids));
@@ -149,11 +175,17 @@ fn images_go_in_at_token_level_with_geni_parts() {
         let s = ids.iter().position(|&t| t == ID_VISION_START).unwrap();
         ids[..s].iter().chain(&ids[s + 6..]).copied().collect()
     };
-    assert_eq!(without, text_ids, "the picture's ids are the only difference");
+    assert_eq!(
+        without, text_ids,
+        "the picture's ids are the only difference"
+    );
     let (emb_a, keys) = engine.last_images();
     let emb_a = emb_a.expect("GENI embeddings file");
     let keys = keys.expect("img_keys");
-    assert!(keys.len() == 16 && keys.chars().all(|c| c.is_ascii_hexdigit()), "{keys}");
+    assert!(
+        keys.len() == 16 && keys.chars().all(|c| c.is_ascii_hexdigit()),
+        "{keys}"
+    );
 
     // a same-size, different picture gets its own combined file and key (the #7 review's collision)
     let (code, body) = http(port, "/v1/chat/completions", &chat("Hello", &[PNG_B]));
@@ -163,9 +195,21 @@ fn images_go_in_at_token_level_with_geni_parts() {
     assert_ne!(keys_b.unwrap(), keys);
 
     // two pictures: two runs, two keys
-    let (code, body) = http(port, "/v1/chat/completions", &chat("Compare", &[PNG_A, PNG_B]));
+    let (code, body) = http(
+        port,
+        "/v1/chat/completions",
+        &chat("Compare", &[PNG_A, PNG_B]),
+    );
     assert_eq!(code, 200, "{body}");
-    assert_eq!(runs(&engine.last_prompt(), ID_VISION_START, ID_IMAGE_PAD, ID_VISION_END), vec![4, 4]);
+    assert_eq!(
+        runs(
+            &engine.last_prompt(),
+            ID_VISION_START,
+            ID_IMAGE_PAD,
+            ID_VISION_END
+        ),
+        vec![4, 4]
+    );
     assert_eq!(engine.last_images().1.unwrap().split(',').count(), 2);
 }
 
@@ -180,10 +224,19 @@ fn unusable_images_are_400() {
         ("encoder ERR", chat("x", &[PNG_BAD])),
         ("not base64", chat("x", &["data:image/png;base64,@@@"])),
         ("not base64 data: URL", chat("x", &["data:image/png,AAAA"])),
-        ("http without fetch_urls", chat("x", &["https://example.com/a.png"])),
+        (
+            "http without fetch_urls",
+            chat("x", &["https://example.com/a.png"]),
+        ),
         ("other scheme", chat("x", &["file:///etc/passwd"])),
-        ("reserved marker typed", chat("look \u{10FFFD} here", &[PNG_A])),
-        ("reserved marker, no image", chat("look \u{10FFFD} here", &[])),
+        (
+            "reserved marker typed",
+            chat("look \u{10FFFD} here", &[PNG_A]),
+        ),
+        (
+            "reserved marker, no image",
+            chat("look \u{10FFFD} here", &[]),
+        ),
     ] {
         let (code, resp) = http(port, "/v1/chat/completions", &body);
         assert_eq!(code, 400, "{what}: {resp}");

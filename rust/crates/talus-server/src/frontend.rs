@@ -315,7 +315,10 @@ pub type NormalizedMessages = (Vec<JsonValue>, Option<Vec<JsonValue>>, TemplateK
 /// through to the template unchanged (the Qwen template renders `<|vision_start|><|image_pad|>
 /// <|vision_end|>` slots that the server expands per image). Without it, non-text parts are
 /// refused as before.
-pub fn openai_to_messages(req: &JsonValue, allow_images: bool) -> Result<NormalizedMessages, String> {
+pub fn openai_to_messages(
+    req: &JsonValue,
+    allow_images: bool,
+) -> Result<NormalizedMessages, String> {
     openai_to_messages_with_effort(req, None, allow_images)
 }
 
@@ -366,7 +369,8 @@ pub fn openai_image_urls(req: &JsonValue) -> Result<Vec<String>, String> {
                 continue;
             }
             if is_image_part(p, t) {
-                let url = image_part_url(p).ok_or_else(|| "image part is missing image_url.url".to_string())?;
+                let url = image_part_url(p)
+                    .ok_or_else(|| "image part is missing image_url.url".to_string())?;
                 out.push(url.to_string());
             }
         }
@@ -386,9 +390,14 @@ fn text_of_content_marking_images(content: Option<&JsonValue>) -> Result<String,
                     JsonValue::Str(s) => out.push(s.clone()),
                     JsonValue::Object(_) => {
                         let t = p.get_str("type").unwrap_or("text");
-                        if t == "text" || t == "input_text" || t == "output_text" || p.contains_key("text") {
-                            let txt = p.get_str("text")
-                                .ok_or_else(|| "content part is missing string 'text'".to_string())?;
+                        if t == "text"
+                            || t == "input_text"
+                            || t == "output_text"
+                            || p.contains_key("text")
+                        {
+                            let txt = p.get_str("text").ok_or_else(|| {
+                                "content part is missing string 'text'".to_string()
+                            })?;
                             out.push(txt.to_string());
                         } else if is_image_part(p, t) {
                             out.push(IMAGE_PART_MARK.to_string());
@@ -406,7 +415,6 @@ fn text_of_content_marking_images(content: Option<&JsonValue>) -> Result<String,
         _ => Err("message content must be a string, array, or null".to_string()),
     }
 }
-
 
 pub fn openai_to_messages_with_effort(
     req: &JsonValue,

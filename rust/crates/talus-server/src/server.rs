@@ -2859,7 +2859,6 @@ impl<'a> RequestTracker<'a> {
 }
 
 impl ServiceState {
-
     /// Vision glue: the OpenAI chat request's image parts (base64 `data:` URLs, or http(s) URLs with
     /// `vision.fetch_urls`), each encoded by the CPU encoder, then one combined GENI file.
     /// `Ok(None)`: no images. Any image that cannot be fetched, decoded or encoded is an error (a 400): the request is
@@ -2876,9 +2875,9 @@ impl ServiceState {
         for (k, url) in urls.iter().enumerate() {
             let n = k + 1;
             if let Some(rest) = url.strip_prefix("data:") {
-                let (meta, data) = rest
-                    .split_once(',')
-                    .ok_or_else(|| format!("image {n}: a data: URL needs a comma before its data"))?;
+                let (meta, data) = rest.split_once(',').ok_or_else(|| {
+                    format!("image {n}: a data: URL needs a comma before its data")
+                })?;
                 if !meta.ends_with(";base64") {
                     return Err(format!("image {n}: only base64 data: URLs are supported"));
                 }
@@ -2896,14 +2895,18 @@ impl ServiceState {
                     .ok_or_else(|| format!("image {n}: the image URL could not be fetched"))?;
                 images.push(bytes);
             } else {
-                return Err(format!("image {n}: expected a base64 data: URL or an http(s) URL"));
+                return Err(format!(
+                    "image {n}: expected a base64 data: URL or an http(s) URL"
+                ));
             }
         }
         let mut counts: Vec<usize> = Vec::with_capacity(images.len());
         let mut paths: Vec<std::path::PathBuf> = Vec::with_capacity(images.len());
         let mut keys: Vec<String> = Vec::with_capacity(images.len());
         for (k, bytes) in images.iter().enumerate() {
-            let e = enc.encode(bytes).map_err(|e| format!("image {}: {e}", k + 1))?;
+            let e = enc
+                .encode(bytes)
+                .map_err(|e| format!("image {}: {e}", k + 1))?;
             counts.push(e.n_tokens);
             paths.push(e.path);
             keys.push(e.key);
@@ -2911,7 +2914,11 @@ impl ServiceState {
         let combined = enc
             .combine(&paths)
             .map_err(|e| format!("the image embeddings could not be written: {e}"))?;
-        eprintln!("[vision] {} image(s) encoded, {} image tokens", counts.len(), counts.iter().sum::<usize>());
+        eprintln!(
+            "[vision] {} image(s) encoded, {} image tokens",
+            counts.len(),
+            counts.iter().sum::<usize>()
+        );
         Ok(Some(VisionPrep {
             counts,
             embeddings: combined.to_string_lossy().to_string(),
@@ -3584,12 +3591,15 @@ fn render_and_encode_chat(
                 rendered.push_str(f);
             }
         }
-        let encode = |text: &str| state.tokenizer.encode_with_plain(&unmark_think_literals(text));
+        let encode = |text: &str| {
+            state
+                .tokenizer
+                .encode_with_plain(&unmark_think_literals(text))
+        };
         let ids = encode_with_images(state, &rendered, img_counts, encode)?;
         Ok((ids, thinking))
     }
 }
-
 
 /// Tokenize a rendered chat prompt. Without vision for this request (`img_counts` None) that is `encode` of the whole
 /// prompt, exactly as before. With it, the prompt is split at the frontend's image marks and each text piece goes
@@ -3619,11 +3629,18 @@ fn encode_with_images(
     let special = |t: &str| -> Result<u32, String> {
         match state.tokenizer.encode(t, true).as_slice() {
             [id] => Ok(*id),
-            _ => Err(format!("the tokenizer has no {t} token: this model takes no images")),
+            _ => Err(format!(
+                "the tokenizer has no {t} token: this model takes no images"
+            )),
         }
     };
-    let (vs, pad, ve) = (special("<|vision_start|>")?, special("<|image_pad|>")?, special("<|vision_end|>")?);
-    let mut ids = Vec::with_capacity(rendered.len() / 3 + counts.iter().sum::<usize>() + 2 * counts.len());
+    let (vs, pad, ve) = (
+        special("<|vision_start|>")?,
+        special("<|image_pad|>")?,
+        special("<|vision_end|>")?,
+    );
+    let mut ids =
+        Vec::with_capacity(rendered.len() / 3 + counts.iter().sum::<usize>() + 2 * counts.len());
     for (k, piece) in pieces.iter().enumerate() {
         if !piece.is_empty() {
             ids.extend(encode(piece));
@@ -3651,15 +3668,28 @@ fn prepare_chat(
     let (sampling, stops) = parse_sampling_from_req(req, &state.config.sampling)?;
     // vision (OpenAI chat with an encoder configured): encode the pictures BEFORE rendering, so their token counts
     // are known when the prompt is tokenized
-    let vis = if images { state.encode_images(req)? } else { None };
-    let no_counts: Vec<usize> = Vec::new();
-    let img_counts: Option<&[usize]> = if images {
-        Some(vis.as_ref().map_or(no_counts.as_slice(), |v| v.counts.as_slice()))
+    let vis = if images {
+        state.encode_images(req)?
     } else {
         None
     };
-    let (ids, thinking) =
-        render_and_encode_chat(messages, tools.as_deref(), kw, state, force.as_deref(), img_counts)?;
+    let no_counts: Vec<usize> = Vec::new();
+    let img_counts: Option<&[usize]> = if images {
+        Some(
+            vis.as_ref()
+                .map_or(no_counts.as_slice(), |v| v.counts.as_slice()),
+        )
+    } else {
+        None
+    };
+    let (ids, thinking) = render_and_encode_chat(
+        messages,
+        tools.as_deref(),
+        kw,
+        state,
+        force.as_deref(),
+        img_counts,
+    )?;
     let (embeddings, img_keys) = match vis {
         Some(v) => (Some(v.embeddings), Some(v.img_keys)),
         None => (None, None),
@@ -4197,7 +4227,16 @@ fn handle_openai_chat(
             None,
         );
     }
-    let mut prep = match prepare_chat(&messages, tools, &kw, req, state, raw_max, force, state.vision.is_some()) {
+    let mut prep = match prepare_chat(
+        &messages,
+        tools,
+        &kw,
+        req,
+        state,
+        raw_max,
+        force,
+        state.vision.is_some(),
+    ) {
         Ok(p) => p,
         Err(e) => {
             let code = crate::frontend::content_err_code(&e);
@@ -4703,7 +4742,8 @@ fn handle_anthropic_count_tokens(
     if let Err(e) = parse_sampling_from_req(req, &state.config.sampling) {
         return send_post_error(stream, "/v1/messages/count_tokens", 400, &e, None, None);
     }
-    let (ids, _) = match render_and_encode_chat(&messages, tools.as_deref(), &kw, state, None, None) {
+    let (ids, _) = match render_and_encode_chat(&messages, tools.as_deref(), &kw, state, None, None)
+    {
         Ok(v) => v,
         Err(e) => return send_post_error(stream, "/v1/messages/count_tokens", 400, &e, None, None),
     };

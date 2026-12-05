@@ -1937,8 +1937,13 @@ impl StdioSubprocessEngine {
             .collect::<Vec<_>>()
             .join(",");
         let cmd = match (req.embeddings.as_deref(), req.img_keys.as_deref()) {
-            (Some(path), Some(ik)) => format!("GENI {}{} img_keys={ik} {} {}\n", req.max_new_tokens, keys, path, csv_ids),
-            (Some(path), None) => format!("GENI {}{} {} {}\n", req.max_new_tokens, keys, path, csv_ids),
+            (Some(path), Some(ik)) => format!(
+                "GENI {}{} img_keys={ik} {} {}\n",
+                req.max_new_tokens, keys, path, csv_ids
+            ),
+            (Some(path), None) => {
+                format!("GENI {}{} {} {}\n", req.max_new_tokens, keys, path, csv_ids)
+            }
             (None, _) => format!("GEN {}{} {}\n", req.max_new_tokens, keys, csv_ids),
         };
         {
