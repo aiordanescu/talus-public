@@ -326,11 +326,36 @@ Quality: GSM8K test 0..19 (`bench/loop/gsm8k_eval.py`, problems in `bench/loop/g
 | xupremix T=1 | 20/20 (1 sample) | 239 | 0 |
 
 Every run misses only problems 12 and 16, so GSM8K-20 is at its ceiling: Titus's T=3 ties stock here, and it cannot
-confirm the scorecard's gain (that came from LiveCodeBench and AIME). xupremix's T=2 answers correctly but thinks
+confirm the scorecard's gain (that came from LiveCodeBench and AIME; those two are below). xupremix's T=2 answers correctly but thinks
 about four times as long, which with its lower speed makes an answer about six times slower.
 
-Open for Qwen4: an end-to-end logit comparison against loopedqwen-next's vLLM plugin; harder reasoning sets
-(LiveCodeBench / AIME) at T=3; xupremix's `loop_cd_thinking` (LoopCD only in thinking mode) is not honoured, LoopCD
+Two suites from Titus's scorecard, re-run on this engine (2026-12-05; Strix Halo, unsloth UD-IQ4_XS, `SPEC=on`; stock
+is the same image with `LOOP_PASSES=off`, the same seeds for both arms, one sample per problem):
+
+| Test | Stock (this engine) | Titus T=3 (this engine) | Titus's scorecard, FP8 in vLLM: stock → T=3 |
+|---|---|---|---|
+| LiveCodeBench v6, his 60 problems | 34/60 (easy 14/15, medium 11/18, hard 9/27) | **38/60** (15/15, 13/18, 10/27) | 29/60 → 40/60 |
+| AIME 2025, 30 problems | 27/30 | 26/30 | 26/30 → 27/30 |
+
+- **LiveCodeBench:** T=3 is 4 problems ahead (8 won, 4 lost) and lands next to his 40. Our stock arm is 5 above his.
+  His own scorecard shows what one sample is worth on this test: his d=1 control, which computes the same thing as
+  stock, scored 24/60 against stock's 29/60. So +4 here is the right direction and the right size for a port that
+  works, and is not by itself proof of a gain.
+- **The token cap decides the hard problems.** 16 (T=3) and 17 (stock) of the 60 answers ran into the 28,672-token cap
+  and count as failures under his rule (only answers that end with `stop` can pass); 14 of those are the same
+  problems in both arms. Of the answers that finished, T=3 got 6 wrong and stock 9.
+- **AIME:** a tie (1 won, 2 lost). Every miss but one is an answer that hit the 24,576-token cap (4 at T=3, 3 at stock).
+- **Cost:** T=3 ran at 51.5 tok/s against 84.6 for stock on LiveCodeBench (mean 12.6K and 12.1K tokens per answer);
+  the 60 problems took 4.3 h and 2.5 h.
+
+Protocol: LiveCodeBench as in his `scripts/vllm_eval_v4_six_arm.py` (`livecodebench_v6`): the same 60 problems
+(`bench/loop/lcb_select.py` repeats his selection from livecodebench/code_generation_lite `test6.jsonl`), his prompt,
+reasoning effort xhigh, temperature 0.6, top_p 0.95, top_k 20, seed 42 + i, max_tokens 28672, and his grader
+(`bench/loop/lcb_grade.py`, run in a container without network; `lcb_gen.py` collects the answers). AIME 2025 from
+MathArena/aime_2025: `bench/loop/aime_eval.py`, temperature 1.0, top_p 0.95, top_k 20, default effort, max_tokens 24576.
+
+Open for Qwen4: an end-to-end logit comparison against loopedqwen-next's vLLM plugin; more samples per problem on
+LiveCodeBench to turn +4 into a measured gain or a tie; xupremix's `loop_cd_thinking` (LoopCD only in thinking mode) is not honoured, LoopCD
 applies to every request when omega is not 0.
 
 ## Value-head order
