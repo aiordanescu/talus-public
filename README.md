@@ -19,11 +19,11 @@ Halo box (128 GB).
 | **Qwen4-35B-A3B (stock)** | Qwen4-35B-A3B UD-IQ4_XS with MTP + English draft vocab, int8 KV, 262,144 context. Compile-time shape switch `TALUS_QWEN4EXP_SHAPE=1`, a GGUF unfuse tool and the qwen4 tokenizer. ~96 code / ~72 prose tok/s, ~60 GiB used | [docs/QWEN4_35B_A3B.md](docs/QWEN4_35B_A3B.md) | [PR #17](https://github.com/nsbradley88/talus-public/pull/17) |
 | **Vision (image input)** | kva19's strata-vision encoder + GENI path, for Flash-Next and Qwen4-35B-A3B (one encoder, each model's own `mmproj`) | [docs/VISION.md](docs/VISION.md) | kva19's [PR #7](https://github.com/nsbradley88/talus-public/pull/7), merged here |
 | **Reasoning effort mapping** | A `reasoning_effort` the chat template doesn't accept snaps to the nearest one it does (Qwen4: `medium` → `high`) instead of failing | — | in PR #17 |
-| **One Docker image for Strix Halo** | Builds both models and every feature above into one gfx1151 image; `MODEL=flash-next\|qwen4` picks the model | [deploy/strix-halo/](deploy/strix-halo/README.md) | fork only |
-| *Looped Qwen4-35B-A3B (in progress)* | The loop for Qwen4-35B-A3B (core layers 12–27), first with xupremix's v3 adapter | branch `qwen4-loop` | not yet |
+| **One Docker image for Strix Halo** | Builds both models and every feature above into one gfx1151 image; `MODEL=flash-next\|qwen4` picks the model, `LOOP_PASSES` / `LOOP_ADAPTER` the loop for either | [deploy/strix-halo/](deploy/strix-halo/README.md) | fork only |
+| **Looped Qwen4-35B-A3B** | The loop for Qwen4-35B-A3B (core layers 12–27), default adapter Titus's [sliderforthewin/Looped-Qwen4-35B-A3B](https://huggingface.co/sliderforthewin/Looped-Qwen4-35B-A3B) (`ckpt_best_alesha_v3`, T=3: workspace entry + 4 mixers, its RMS-matched forms and per-stream LoopCD supported); [xupremix's](https://huggingface.co/xupremix/Looped-Qwen4-35B-A3B) LoRA adapter also loads; `--loop-passes 1` is the reference T=1 control. Spec decoding stays exact. T=3: ~55 code / ~43 prose tok/s (stock 97 / 73), ~51 GiB used; GSM8K-20 ×6: 110/120 vs stock 111/120 (a tie; the set is at its ceiling) | [docs/LOOPED.md](docs/LOOPED.md#qwen4-35b-a3b) | not yet (builds on PRs #16 + #17) |
 
 Branches: `strix` = everything (build this one), `looped-qwen` = PR #16, `qwen4-35b-a3b-standalone` = PR #17,
-`main` = upstream. The rest of this README is upstream's.
+`qwen4-loop` = looped Qwen4 (merged into `strix`), `main` = upstream. The rest of this README is upstream's.
 
 ## How fast is it?
 

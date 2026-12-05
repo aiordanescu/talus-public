@@ -1,14 +1,16 @@
-# Looped Qwen3.8-Flash-Next (`--loop-adapter`)
+# Looped qwen4exp: Qwen3.8-Flash-Next and Qwen4-35B-A3B (`--loop-adapter`)
 
 **Status: experimental.** It builds for gfx1151 and runs on Strix Halo. Stock behaviour without
 `--loop-adapter` is unchanged (greedy output byte-identical to the base release), speculative decoding stays exact
-with the loop on, and both published adapters load and give coherent text. Quality has not been measured against
-the reference implementation end to end. [What has been checked](#what-has-been-checked) lists the evidence and
+with the loop on, and the published Flash-Next and Qwen4-35B-A3B adapters load and give coherent text. Logits have not
+been compared against the reference implementation end to end; for Qwen4 a small reasoning check is in
+[Qwen4-35B-A3B](#qwen4-35b-a3b). [What has been checked](#what-has-been-checked) lists the evidence and
 what is still open.
 
 This branch ports the looped recurrent-core adapter from
 [alesha-pro's Strata fork](https://github.com/alesha-pro/Strata/tree/feat/looped-qwen4exp) (branch
-`feat/looped-qwen4exp`, commit `aebf1cf`, engine 0.1.70) into Talus for Qwen3.8-Flash-Next (`qwen4exp`). The
+`feat/looped-qwen4exp`, commit `aebf1cf`, engine 0.1.70) into Talus for Qwen3.8-Flash-Next (`qwen4exp`), and runs Qwen4-35B-A3B's adapters on the same code
+([Qwen4-35B-A3B](#qwen4-35b-a3b)). The
 looped architecture comes from [jasontitus/loopedqwen](https://github.com/jasontitus/loopedqwen) and
 [jasontitus/loopedqwen-next](https://github.com/jasontitus/loopedqwen-next). Both projects are MIT licensed.
 
@@ -20,8 +22,8 @@ stock state sizes, schedules and graphs are unchanged.
 | Flag | Meaning |
 |---|---|
 | `--loop-adapter FILE` | The adapter checkpoint (`.safetensors`, format version 3). Its sibling `.json` (same stem) is read too when present. |
-| `--loop-passes N\|off` | Core passes T, 2..8. Default 2. `off` skips loading the adapter, which helps when a preset sets the path. |
-| `--loop-cd-omega F` | LoopCD-Hidden weight after the last pass. By default the checkpoint's `loop_cd_omega` is used; both published checkpoints have 0 (off). |
+| `--loop-passes N\|off` | Core passes T, 1..8. Default 2. `1` is the reference's matched control ("T=1 (coda on)", loopedqwen-next's `control_t1`): one pass, the core layers carry the pass-slot (0, 0) LoRAs and the coda its LoRAs, no entry or mixer. `off` skips loading the adapter, which helps when a preset sets the path. |
+| `--loop-cd-omega F` | LoopCD-Hidden weight after the last pass. By default the checkpoint's `loop_cd_omega` is used (0 for the Flash-Next adapters and Titus's Qwen4 one, 0.15 for xupremix's). |
 
 These names match Strata's. The engine (`src/program/generate.cpp`) parses the flags. `talus-server` passes them
 through like its other engine flags (`rust/crates/talus-server/src/config.rs`, `control.rs`), and run configs pass
@@ -37,9 +39,9 @@ Environment knobs, for A/B runs only:
 - `TALUS_LOOP_BLAS=0` makes the prompt path use the fixed-order kernels for the LoRA, mixer and entry products
   instead of hipBLAS.
 
-## Adapters
+## Adapters (Qwen3.8-Flash-Next)
 
-Both adapters have the same v3 layout (863 FP32 tensors) and core `[16, 32)`.
+Both Flash-Next adapters have the same v3 layout (863 FP32 tensors) and core `[16, 32)`. For Qwen4-35B-A3B see [Qwen4-35B-A3B](#qwen4-35b-a3b).
 
 | Adapter | File | Sidecar notes |
 |---|---|---|
@@ -178,8 +180,8 @@ with:
   nothing BLAS-related is captured into a graph. The prompt path uses hipBLAS SGEMM from 64 rows
   (`kLoopBlasMinTok`). Prompt and decode can therefore differ in the last bits.
 - The LoopCD reference follows the checkpoint (`prev` = the previous pass's output, `first` = pass 0's). The RMS
-  is per token over all 4 streams, as in the reference implementation. Strata used per-stream RMS and always
-  `first`.
+  is per token over all 4 streams (`global`, the v3 default) or per stream when the sidecar says
+  `loop_cd_rms_mode: per_stream` (Titus's Qwen4 adapter). Strata used per-stream RMS and always `first`.
 
 ### Fixes over Strata's port
 
@@ -197,8 +199,8 @@ with:
 - Strata's cyclic multi-GPU itinerary.
 - DFlash2 taps and bridges (Talus's Flash-Next path has neither).
 - The vLLM plugin.
-- LoopCD's thinking-token gating and outlier masking from the reference. Omega is 0 by default, so this only
-  matters with `--loop-cd-omega`.
+- LoopCD's thinking-token gating (`loop_cd_thinking`) and outlier masking from the reference. Omega is 0 for the
+  Flash-Next adapters and Titus's Qwen4 one, so this only matters with `--loop-cd-omega` or xupremix's adapter.
 
 ## What has been checked
 
@@ -221,10 +223,105 @@ On Strix Halo (gfx1151) with the shipped Flash-Next arguments (MTP drafting and 
 - **Long context:** a ~32K-token prompt is read and answered correctly (a fact buried in it is retrieved) with the
   loop on, within the memory guard.
 - **T=3:** both adapters load (`hooks=350`) and give coherent short and long answers.
+- **After the Qwen4 changes** (`2c063f4`): Titus's Flash-Next adapter at T=2 still loads (`core=[16,32) mixers=16
+  hooks=210`) and answers text and images coherently.
 - **Value-head order:** checked numerically against the reference math (next section).
 
 Still open: T>3, prompt-path BLAS against decode logits, `STRATA_COMMIT_BATCH=0`, `--spec-split`, the expert ring
 at T=8, `--expert-cache auto` with a long `--max-context`, and conversation parking (items 5-10 below).
+
+## Qwen4-35B-A3B
+
+Qwen4-35B-A3B ([QWEN4_35B_A3B.md](QWEN4_35B_A3B.md)) is the same `qwen4exp` architecture at a smaller shape, so the
+loop runs on the same code with the shape-1 kernel library. The loader and the schedule read every width from the
+GGUF (n_embd 2048, hc_dim 8192, 32 GDN value heads over 16 key heads, 16 query heads, 256 experts, shared expert 512,
+40 layers); nothing in the loop was Flash-Next-specific beyond messages. `deploy/strix-halo/entrypoint.sh` takes
+`LOOP_PASSES` / `LOOP_ADAPTER` (and optional `LOOP_CD_OMEGA`) for `MODEL=qwen4` too, with the adapter on `/adapter`.
+
+### Adapters
+
+| Adapter | File | What it has |
+|---|---|---|
+| **[sliderforthewin/Looped-Qwen4-35B-A3B](https://huggingface.co/sliderforthewin/Looped-Qwen4-35B-A3B)** (Titus, MIT; the default) | `ckpt_best_alesha_v3.safetensors` + `.json` (revision `7b08957`) | 730 tensors, step 40 (phase A). Core 12..28, trained T 3 (`T_max` 3), workspace entry + 4 cross-pass mixers (before layers 15, 19, 23, 27, fed from the previous pass's core exit). Every LoRA B is zero, so only the entry and the mixers act. Sidecar: `s_hat_mode` `rms_match`, `delta_rms_match` true, LoopCD omega 0 with ref `first`, `per_stream` RMS. Titus's scorecard (vLLM, 681 problems): stock 75.4 % macro, T=2 76.5 %, T=3 81.1 % (7 wins, 0 regressions). |
+| [xupremix/Looped-Qwen4-35B-A3B](https://huggingface.co/xupremix/Looped-Qwen4-35B-A3B) (Apache-2.0; also supported) | `ckpt_final.safetensors` + `.json` (revision `563e1c1`) | 854 tensors, alesha's v3 forms: a mixer on all 16 core steps and trained LoRAs on every target (core per pass, coda on layers 28..35), trained T 4, LoopCD omega 0.15 ref `prev` (global RMS). No `T_max` (no slot cap). |
+
+Coda LoRA `i` sits on layer `core_end + i` (28..35 here), as in loopedqwen-next's `model.py` and its vLLM plugin. The
+xupremix card says "32..39"; the code says otherwise, and on Flash-Next both readings coincide (32..39).
+
+### Titus's forms
+
+loopedqwen-next's exports name the forms they were trained with in the sidecar's `loop_config`; the loader reads
+them, and a sidecar without them keeps alesha's v3 forms (what loopedqwen-next's own v3 reader assumes):
+
+| Key | alesha v3 (default) | Titus | What changes |
+|---|---|---|---|
+| mixers | one per core step | `mixer_layers` (the steps with `core_steps.i.mixer.*` tensors; the sidecar list must match) | `run_cross_pass_mixer` only on those steps |
+| `s_hat_mode` | `mul_ref_rms`: `ns * rms(anchor)` | `rms_match`: `ns * rms(anchor) / rms(ns)` | entry |
+| `delta_rms_match` | false: `gm * delta`, `dk * x + g * delta` | true: `tanh(gm) * delta * rms(anchor) / rms(delta)`; mixer `tanh(dk) * x + tanh(g) * delta * rms(x) / rms(delta)` | entry and mixers (every RMS per stream; tanh folded into the gates at load) |
+| `loop_cd_rms_mode` | `global` (per token, all streams) | `per_stream` | LoopCD |
+| `mixer_source` | `core_exit` | `core_exit` | anything else is refused |
+
+The RMS-matched forms run as delta (BLAS or the fixed-order kernels) plus one per-(stream, row) combine kernel
+(`stream_combine_kernel`). LoRAs whose B is all zero are not uploaded, so Titus's adapter costs no LoRA work (`hooks=0
+(342 all-zero LoRAs skipped)` at T=3) and the fused fast paths stay on.
+
+### What has been checked (Qwen4)
+
+On Strix Halo (gfx1151), image `talus-strix:0.1.9-strix-2c063f4` (`deploy/strix-halo`), Qwen4-35B-A3B UD-IQ4_XS with
+the QWEN4_35B_A3B.md arguments (MTP + draft vocab, int8 KV, 262144 context, vision on), 2026-12-04:
+
+- **Load:** Titus's adapter: `T=3 (trained 3) core=[12,28) coda=8 mixers=4 hooks=0 (342 all-zero LoRAs skipped) t_max=3
+  s_hat=rms_match delta_rms=1 cd_ref=first cd_rms=per_stream vheads=tiled; 64.6 MiB on device; 730 tensors read, 0
+  unread`. xupremix's: `T=2 (trained 4) core=[12,28) coda=8 mixers=16 hooks=210 s_hat=mul_ref_rms delta_rms=0
+  cd_omega=0.150 cd_ref=prev cd_rms=global; 215.2 MiB; 854 read, 0 unread`.
+- **Value-head order:** `tools/loop_vhead_check.py --model qwen4` (layer 12, Unsloth's Q8_0 GGUF, the BF16
+  checkpoint, xupremix's LoRAs): the GGUF's F32 GDN tensors equal the checkpoint's exactly after the tiled
+  permutation (`ssm_dt.bias` 0, `ssm_a` 4.8e-7) and not before; the reordered LoRA matches the HF math to 2.5e-15,
+  as-is is off by 2.5e-2 (the LoRA's whole effect).
+- **Stock parity:** without the adapter, greedy output on four fixed prompts is byte-identical to the previous image
+  (`e0fda82`), at the same speed.
+- **Speculative decoding:** with the loop on (Titus T=3, xupremix T=2), greedy output with MTP drafting is
+  byte-identical to a run with no drafter (`SPEC=off`) on all four prompts.
+- **Prompt path:** `TALUS_LOOP_BLAS=0` (fixed-order kernels) against hipBLAS: identical greedy output on three
+  prompts; on the 675-token prompt the two part at a near-tie 264 characters into the answer (last-bit
+  differences, as expected).
+- **LoopCD:** omega 0.15 changes the output (Titus: ref `first`, per-stream RMS; xupremix: ref `prev`, global) and
+  stays coherent.
+- **T=1 control** (xupremix): coherent, GSM8K-20 20/20.
+- **Vision and reasoning effort:** image input answers correctly with the loop on; `reasoning_effort` medium works.
+- **Regressions:** after the Titus-form changes, xupremix T=2, stock Qwen4 and looped Flash-Next T=2 give
+  byte-identical greedy output to the build before them.
+
+Speed (decode tok/s, 512-token greedy answers, MTP on) and memory (MemAvailable drop with the server loaded):
+
+| Run | code | prose | used |
+|---|---|---|---|
+| stock Qwen4-35B-A3B | 97.3 | 72.9 | 47 GiB |
+| Titus T=2 | 69.9 | 50.9 | 49 GiB |
+| **Titus T=3** | **54.6** | **42.7** | **51 GiB** |
+| xupremix T=2 | 68.0 | 49.0 | 50 GiB |
+| xupremix T=3 | 53.1 | 37.9 | 53 GiB |
+| Titus T=3, `SPEC=off` | 32.1 | 32.2 | 50 GiB |
+
+Quality: GSM8K test 0..19 (`bench/loop/gsm8k_eval.py`, problems in `bench/loop/gsm8k20.json` (GSM8K, MIT): server-default sampling 1.0 /
+0.95 / top-k 20, default effort, 8192-token cap, answers graded on the last `Answer:` number):
+
+| Run | correct | mean tokens | capped |
+|---|---|---|---|
+| stock | 111/120 (92.5 %; 6 samples) | 237 | 0 |
+| **Titus T=3** | 110/120 (91.7 %; 6 samples) | 245 | 0 |
+| Titus T=2 | 37/40 (2 samples) | 238 | 0 |
+| Titus T=3 + LoopCD 0.15 | 19/20 (1 sample) | 305 | 0 |
+| xupremix T=2 | 40/40 (2 samples; stock 38/40 on the same two) | 997 | 0 |
+| xupremix T=1 | 20/20 (1 sample) | 239 | 0 |
+
+Every run misses only problems 12 and 16, so GSM8K-20 is at its ceiling: Titus's T=3 ties stock here, and it cannot
+confirm the scorecard's gain (that came from LiveCodeBench and AIME). xupremix's T=2 answers correctly but thinks
+about four times as long, which with its lower speed makes an answer about six times slower.
+
+Open for Qwen4: an end-to-end logit comparison against loopedqwen-next's vLLM plugin; harder reasoning sets
+(LiveCodeBench / AIME) at T=3; xupremix's `loop_cd_thinking` (LoopCD only in thinking mode) is not honoured, LoopCD
+applies to every request when omega is not 0.
 
 ## Value-head order
 
