@@ -13,10 +13,12 @@
 #   REASONING_EFFORT default effort when a request sends none            default talus-server's
 #   EXTRA_ARGS     more engine flags, appended (space-separated)
 #   HOST / PORT    listen address                                        default 0.0.0.0 / 8081
-# Flash-Next only (mounts /models = qwen3.8-flash-next, /talus = Talus pack + MTP, /adapter = loop adapter):
-#   LOOP_PASSES    2..8, or off (stock Flash-Next)                       default 2
+# The loop adapter (docs/LOOPED.md; mount it on /adapter), either model:
+#   LOOP_PASSES    1..8, or off (stock)       default 2 for flash-next, off for qwen4 (1 = the reference's T=1 control)
 #   LOOP_ADAPTER   adapter .safetensors (its sibling .json is read too)  default /adapter/ckpt_final.safetensors
-# Qwen4 (mounts /models = /opt/llm-models/qwen4-35b-a3b: talus/ = unfused GGUF, pack, MTP, profile; mmproj-BF16.gguf)
+#   LOOP_CD_OMEGA  LoopCD-Hidden weight                                  default the checkpoint's loop_cd_omega
+# Flash-Next mounts /models = qwen3.8-flash-next, /talus = Talus pack + MTP.
+# Qwen4 mounts /models = /opt/llm-models/qwen4-35b-a3b: talus/ = unfused GGUF, pack, MTP, profile; mmproj-BF16.gguf.
 set -euo pipefail
 MODEL=${MODEL:?entrypoint: set MODEL=flash-next or MODEL=qwen4}
 MAX_CONTEXT=${MAX_CONTEXT:-262144}
@@ -31,7 +33,6 @@ case "$MODEL" in
   flash-next)
     MODEL_NAME=${MODEL_NAME:-Qwen3.8-Flash-Next}
     LOOP_PASSES=${LOOP_PASSES:-2}
-    LOOP_ADAPTER=${LOOP_ADAPTER:-/adapter/ckpt_final.safetensors}
     GGUF=/models/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf
     PACK=/talus/pack; MTP=/talus/mtp/rt; KLIB=$T/lib/s0/libtalus_kernels.so
     # Talus's shipped Flash-Next args (talus-setup's run config)
@@ -41,8 +42,7 @@ case "$MODEL" in
     ;;
   qwen4)
     MODEL_NAME=${MODEL_NAME:-Qwen4-35B-A3B}
-    [ "${LOOP_PASSES:-off}" = off ] || { echo "entrypoint: the loop adapter is Flash-Next only (unset LOOP_PASSES)" >&2; exit 2; }
-    LOOP_PASSES=off
+    LOOP_PASSES=${LOOP_PASSES:-off}
     GGUF=/models/talus/Qwen4-35B-A3B-UD-IQ4_XS-talus.gguf
     PACK=/models/talus/pack; MTP=/models/talus/mtp/rt; KLIB=$T/lib/s1/libtalus_kernels.so
     # docs/QWEN4_35B_A3B.md args (the q4.json run config)
@@ -52,6 +52,7 @@ case "$MODEL" in
     ;;
   *) echo "entrypoint: MODEL=$MODEL: use flash-next or qwen4" >&2; exit 2 ;;
 esac
+LOOP_ADAPTER=${LOOP_ADAPTER:-/adapter/ckpt_final.safetensors}
 args+=(--max-context "$MAX_CONTEXT" --kv int8)
 if [ "$SPEC" = off ]; then
   args+=(--spec 2 --suffix-draft 0); env_extra=', "TALUS_COPY": "0"'
@@ -61,6 +62,7 @@ fi
 if [ "$LOOP_PASSES" != off ]; then
   [ -f "$LOOP_ADAPTER" ] || { echo "entrypoint: LOOP_ADAPTER $LOOP_ADAPTER not found" >&2; exit 2; }
   args+=(--loop-adapter "$LOOP_ADAPTER" --loop-passes "$LOOP_PASSES")
+  if [ -n "${LOOP_CD_OMEGA:-}" ]; then args+=(--loop-cd-omega "$LOOP_CD_OMEGA"); fi
 fi
 # shellcheck disable=SC2206
 [ -n "${EXTRA_ARGS:-}" ] && args+=($EXTRA_ARGS)
