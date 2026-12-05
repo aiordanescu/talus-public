@@ -6,6 +6,25 @@ Talus runs large open-weight language models on one AMD Strix Halo machine (Ryze
 gfx1151) with 128 GB of unified memory. It is a Rust host over a library of HIP kernels tuned for that GPU, and it
 serves each model through an OpenAI-compatible HTTP API.
 
+## This fork: what it adds to upstream Talus
+
+This is [aiordanescu/talus-public](https://github.com/aiordanescu/talus-public), a fork of
+[nsbradley88/talus-public](https://github.com/nsbradley88/talus-public) (Talus v0.1.9). The `strix` branch has
+everything below on top of upstream; `main` mirrors upstream. Everything here is experimental and tested on one Strix
+Halo box (128 GB).
+
+| Feature | What it does | Docs | Upstream |
+|---|---|---|---|
+| **Looped Qwen3.8-Flash-Next** | `--loop-adapter` / `--loop-passes`: runs a trained loop adapter (Titus's or alesha-pro's v3 `ckpt_final.safetensors`) that repeats core layers 16–31 T times. Speculative decoding stays exact under the loop. T=2: ~52 code / ~38 prose tok/s (stock 68 / 50) | [docs/LOOPED.md](docs/LOOPED.md) | [PR #16](https://github.com/nsbradley88/talus-public/pull/16) |
+| **Qwen4-35B-A3B (stock)** | Qwen4-35B-A3B UD-IQ4_XS with MTP + English draft vocab, int8 KV, 262,144 context. Compile-time shape switch `TALUS_QWEN4EXP_SHAPE=1`, a GGUF unfuse tool and the qwen4 tokenizer. ~96 code / ~72 prose tok/s, ~60 GiB used | [docs/QWEN4_35B_A3B.md](docs/QWEN4_35B_A3B.md) | [PR #17](https://github.com/nsbradley88/talus-public/pull/17) |
+| **Vision (image input)** | kva19's strata-vision encoder + GENI path, for Flash-Next and Qwen4-35B-A3B (one encoder, each model's own `mmproj`) | [docs/VISION.md](docs/VISION.md) | kva19's [PR #7](https://github.com/nsbradley88/talus-public/pull/7), merged here |
+| **Reasoning effort mapping** | A `reasoning_effort` the chat template doesn't accept snaps to the nearest one it does (Qwen4: `medium` → `high`) instead of failing | — | in PR #17 |
+| **One Docker image for Strix Halo** | Builds both models and every feature above into one gfx1151 image; `MODEL=flash-next\|qwen4` picks the model | [deploy/strix-halo/](deploy/strix-halo/README.md) | fork only |
+| *Looped Qwen4-35B-A3B (in progress)* | The loop for Qwen4-35B-A3B (core layers 12–27), first with xupremix's v3 adapter | branch `qwen4-loop` | not yet |
+
+Branches: `strix` = everything (build this one), `looped-qwen` = PR #16, `qwen4-35b-a3b-standalone` = PR #17,
+`main` = upstream. The rest of this README is upstream's.
+
 ## How fast is it?
 
 The current release is **v0.1.9**: two-box mode with the prompt cache gives the right replies again, `--chunk` above
