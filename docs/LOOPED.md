@@ -344,7 +344,7 @@ is the same image with `LOOP_PASSES=off`, the same seeds for both arms, one samp
 - **The token cap decides the hard problems.** 16 (T=3) and 17 (stock) of the 60 answers ran into the 28,672-token cap
   and count as failures under his rule (only answers that end with `stop` can pass); 14 of those are the same
   problems in both arms. Of the answers that finished, T=3 got 6 wrong and stock 9.
-- **AIME:** a tie (1 won, 2 lost). Every miss but one is an answer that hit the 24,576-token cap (4 at T=3, 3 at stock).
+- **AIME:** a tie (1 won, 2 lost). Every miss in both arms is an answer that hit the 24,576-token cap (4 at T=3, 3 at stock).
 - **Cost:** T=3 ran at 51.5 tok/s against 84.6 for stock on LiveCodeBench (mean 12.6K and 12.1K tokens per answer);
   the 60 problems took 4.3 h and 2.5 h.
 
