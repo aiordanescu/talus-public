@@ -245,6 +245,16 @@ GGUF (n_embd 2048, hc_dim 8192, 32 GDN value heads over 16 key heads, 16 query h
 | **[sliderforthewin/Looped-Qwen4-35B-A3B](https://huggingface.co/sliderforthewin/Looped-Qwen4-35B-A3B)** (Titus, MIT; the default) | `ckpt_best_alesha_v3.safetensors` + `.json` (revision `7b08957`) | 730 tensors, step 40 (phase A). Core 12..28, trained T 3 (`T_max` 3), workspace entry + 4 cross-pass mixers (before layers 15, 19, 23, 27, fed from the previous pass's core exit). Every LoRA B is zero, so only the entry and the mixers act. Sidecar: `s_hat_mode` `rms_match`, `delta_rms_match` true, LoopCD omega 0 with ref `first`, `per_stream` RMS. Titus's scorecard (vLLM, 681 problems): stock 75.4 % macro, T=2 76.5 %, T=3 81.1 % (7 wins, 0 regressions). |
 | [xupremix/Looped-Qwen4-35B-A3B](https://huggingface.co/xupremix/Looped-Qwen4-35B-A3B) (Apache-2.0; also supported) | `ckpt_final.safetensors` + `.json` (revision `563e1c1`) | 854 tensors, alesha's v3 forms: a mixer on all 16 core steps and trained LoRAs on every target (core per pass, coda on layers 28..35), trained T 4, LoopCD omega 0.15 ref `prev` (global RMS). No `T_max` (no slot cap). |
 
+Not supported: Strata v0.2.27's own `Qwen4-35B-A3B-Loop.safetensors`
+([strata-engine/Qwen4-35B-A3B-Strata](https://huggingface.co/strata-engine/Qwen4-35B-A3B-Strata), format
+`strata_dual_coda_loop_v1`, Niko1221/Strata `engine/src/q4lite/q4_loop.*`). It is another design, not a v3 export: no
+workspace entry (an extra pass starts from the anchor), a mixer `h += sigmoid(gate) * up(silu(down(rms(m_prev - h) *
+(1 + norm))))` (rank 56, one RMS over all streams) before every core layer, LoRAs (r128, scale 0.25) on the token
+mixer's and the MoE block's outputs instead of the projections, at most T=3, and coda LoRAs on layers 28..39 in two
+variants (`universal` / `compact`, by pack quant) whose delta is scaled per layer by `meta.cd_omega` only on tokens
+from the first `</think>` on. Supporting it needs those hooks in verify and prefill plus a per-token `</think>`
+flag that survives spec windows, rewinds and the conversation cache.
+
 Coda LoRA `i` sits on layer `core_end + i` (28..35 here), as in loopedqwen-next's `model.py` and its vLLM plugin. The
 xupremix card says "32..39"; the code says otherwise, and on Flash-Next both readings coincide (32..39).
 
