@@ -24,6 +24,7 @@ stock state sizes, schedules and graphs are unchanged.
 | `--loop-adapter FILE` | The adapter checkpoint (`.safetensors`, format version 3). Its sibling `.json` (same stem) is read too when present. |
 | `--loop-passes N\|off` | Core passes T, 1..8. Default 2. `1` is the reference's matched control ("T=1 (coda on)", loopedqwen-next's `control_t1`): one pass, the core layers carry the pass-slot (0, 0) LoRAs and the coda its LoRAs, no entry or mixer. `off` skips loading the adapter, which helps when a preset sets the path. |
 | `--loop-cd-omega F` | LoopCD-Hidden weight after the last pass. By default the checkpoint's `loop_cd_omega` is used (0 for the Flash-Next adapters and Titus's Qwen4 one, 0.15 for xupremix's). |
+| `--loop-prompt-split on\|off` | [Loop4-HC v3.0](#loop4-hc-v30) only: Prompt-Split (prompt tokens at stock depth, generated tokens at T). Default off (Uniform: both at T). |
 
 These names match Strata's. The engine (`src/program/generate.cpp`) parses the flags. `talus-server` passes them
 through like its other engine flags (`rust/crates/talus-server/src/config.rs`, `control.rs`), and run configs pass
@@ -358,6 +359,81 @@ Open for Qwen4: an end-to-end logit comparison against loopedqwen-next's vLLM pl
 LiveCodeBench to turn +4 into a measured gain or a tie; xupremix's `loop_cd_thinking` (LoopCD only in thinking mode) is not honoured, LoopCD
 applies to every request when omega is not 0.
 
+## Loop4-HC v3.0
+
+[0xBakeer/Loop4-HC-v3.0-Qwen4-35B-A3B](https://huggingface.co/0xBakeer/Loop4-HC-v3.0-Qwen4-35B-A3B) (Apache-2.0,
+revision `4799cbc`) is a third adapter format for Qwen4-35B-A3B, supported next to Titus's and xupremix's. It was
+asked for in [Niko1221/Strata#8347](https://github.com/Niko1221/Strata/issues/8347) (gmoroz); our Strata fork runs the
+same port (branch `qwen4-titus-loop`, `engine/src/q4lite`), and the two share their bridge kernels file for file
+(`src/kernels/cuda/loop4hc_bridge.cuh` here, `engine/src/q4lite/loop4hc_bridge.cuh` there).
+
+```
+--loop-adapter loop4hc_v30_qwen4_35b_zero_lora_fp32.safetensors --loop-passes 3 [--loop-prompt-split on]
+# the image: LOOP_ADAPTER=/adapter-loop4hc/loop4hc_v30_qwen4_35b_zero_lora_fp32.safetensors LOOP_PASSES=3 [LOOP_PROMPT_SPLIT=on]
+```
+
+The loader knows the format by its sidecar's `"version": "loop4-hc-v3.0-zero-lora"` (the `.json` beside the
+`.safetensors`; FP32 or BF16 file, both have SHA-256s on the card). It checks the sidecar against the model (layers,
+hidden size, streams, experts, core range, mixer layers inside the core, `query_dim` 64, `rms_eps` 1e-6, LoRA ranks
+all 0) and every tensor against the format: a missing, unexpected or wrong-shaped tensor is refused by name. Load line:
+`Loop4-HC v3.0 T=3 (trained 4) core=[12,28) entry rank 128, mixers after 15,19,23,27 (rank 128), query 64, Uniform
+(prompt and generation T), cd_omega=0.000; 88.9 MiB on device; 76 tensors checked and read, 0 unread`.
+
+### What runs
+
+The same skeleton as Titus's adapter (core layers 12..27 run T times, 4 hyper-connection streams of 2048, own GDN
+and QSA state per pass, no LoRAs), with other bridges. Both are softmax depth attention over the pass **history**,
+per token and per stream:
+
+- **Workspace entry** before extra pass p: candidates `[a, rms_match(s_0, a), ..., rms_match(s_{p-1}, a)]`, `a` the
+  anchor (the residual entering layer 12), `s_k` pass k's core exit.
+- **Cross-pass mixers after layers 15, 19, 23 and 27** (not before, as Titus's): candidates `[x, rms_match(m_0, x),
+  ...]`, `x` the layer's output on pass p, `m_k` its output on pass k. Pass k's core exit is layer 27's output after
+  its mixer.
+- Each: `q = unit(base) q_proj + q_pass_emb[p-1] + q_rem_emb[T-1-p]`, `k_j = unit(C_j) k_proj` (per stream, 2048 -> 64),
+  `alpha = softmax(q.k / 8 + slot bias)` (anchor / self bias, then `slot_bias`), `s = sum alpha_j C_j`; then
+  `delta = B (A [norm_s(s) | norm_a(a)])` (entry, rank 128) or `B (A norm(s))` (mixer), and
+  `out = base + tanh(g_open | g_state) * (s - base) + tanh(g_mix | gamma) * delta * rms(base) / rms(delta)`. Every
+  norm is a per-stream RMSNorm with `(1 + w)`, every RMS per (token, stream), eps 1e-6, all FP32. The gates' base +
+  pass + remaining-pass terms, the query offsets and the slot biases are folded per pass at load (slots clamped to
+  `max_trained_passes - 1` = 3 rows, as `vllm_loop4hc` does).
+- LoopCD (`--loop-cd-omega`, 0.15 on the card for reasoning) extrapolates the last exit away from pass 0's, RMS-matched
+  per stream: Talus's existing LoopCD with reference `first` and per-stream RMS.
+
+So every token keeps, per extra pass, its anchor and every earlier pass's output at the kept steps (the four mixer
+layers; layer 27's is also the core exit): `1 + 4 x (T - 1)` FP32 checkpoint rows (9 at T=3) where Titus's adapter
+keeps 3. The verify window's arena and the prompt chunk carve them (`loop_ckpt_slots()`), and the chunk planner sees
+them. The depth attention is `loop4hc_bridge.cuh` (fixed-order kernels: tiles of 8 rows read `q_proj` / `k_proj` once;
+`q.k_j` is computed as `unit(C_j) . (k_proj q)`); the low-rank products are the v3 path's (hipBLAS from 64 rows, the
+fixed-order kernels below); one combine kernel finishes each bridge.
+
+### Uniform and Prompt-Split
+
+- **Uniform T=3** (default): prompt and generated tokens all run the loop.
+- **Prompt-Split** (`--loop-prompt-split on`, `T_prompt=1 -> T_gen=3`): as `vllm_loop4hc` (`LOOP4HC_PROMPT_SPLIT=1`)
+  does it. A prompt token still runs every pass, so each pass's KV and GDN state advances, but with the bridges off:
+  an extra pass starts from the anchor and has no mixers, and the coda reads pass 0's exit (so the prompt's logits,
+  including the one that picks the first generated token, are the stock model's). On a fresh prompt every pass's
+  state is then exactly pass 0's (the reference's MLX runner forks pass 0's caches for this; the exl3 runner runs the
+  passes from the anchor as here). Generated tokens run the full loop over those states. The prompt path knows
+  every row is a prompt row; a verify window reads one device flag per row, written at staging (a row whose position
+  is below the request's prompt length, `loop_set_prompt_end`, is a prompt row), so one captured graph serves both
+  kinds of row, and a window can hold both.
+- Not the same in the three reference runners: `vllm_loop4hc` puts the last prompt token in the prefill (stock depth);
+  its exl3 and MLX runners prefill `prompt[:-1]` and run the last prompt token as a decode step, with the bridges.
+  Talus follows vLLM (the card's evaluation path). Talus itself reads a prompt up to its next-to-last token and
+  feeds the last one as row 0 of the first decode window (with the first drafts behind it), which is why the flags are
+  per row: that row is a prompt row and runs at stock depth, so the first generated token is the stock model's.
+- A later turn of a conversation reuses the cached state of the earlier turns, generated tokens included (as vLLM's
+  prefix cache does); its new prompt tokens are read in Prompt-Split mode over those states.
+- The mode is a start option here (Talus has no per-request loop settings). A slot SAVE file records the format and
+  the mode (`loop4hc`, `loop_prompt_split` in the session fingerprint), so a file saved in one mode is refused by an
+  engine in the other.
+
+### What has been checked (Loop4-HC)
+
+LOOP4HC_CHECKS_PLACEHOLDER
+
 ## Value-head order
 
 The adapters were trained on the Hugging Face checkpoint. There a GDN layer's 48 value heads are **grouped** by key
@@ -449,3 +525,6 @@ The checks behind the summary above, with the cheapest way to run each.
   [jasontitus/loopedqwen-next](https://github.com/jasontitus/loopedqwen-next): the looped architecture and the
   merged adapter (MIT).
 - [Niko1221/Strata](https://github.com/Niko1221/Strata) and Talus: the engine (MIT).
+- [0xBakeer/Loop4-HC-v3.0-Qwen4-35B-A3B](https://huggingface.co/0xBakeer/Loop4-HC-v3.0-Qwen4-35B-A3B): the Loop4-HC v3.0
+  adapter and its reference math (`loop4hc/modules.py`, `vllm_loop4hc`; Apache-2.0); gmoroz asked for it in
+  [Niko1221/Strata#8347](https://github.com/Niko1221/Strata/issues/8347).
