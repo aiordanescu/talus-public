@@ -32,11 +32,14 @@ $WORK/llama.cpp-vision ggml-org/llama.cpp at a4e5552dbbb8128d5a3335b7dafba40a45a
 
 The entrypoint writes the run config from the environment (`entrypoint.sh` lists every variable): `MODEL`,
 `LOOP_PASSES` / `LOOP_ADAPTER` / optional `LOOP_CD_OMEGA` (either model; `LOOP_PASSES` defaults to 2 for
-Flash-Next and `off` for Qwen4), `MAX_CONTEXT`, `SPEC`, `VISION`, `VISION_MMPROJ`, optional `REASONING_EFFORT` and
-`EXTRA_ARGS`. Mount the model files read-only: for Flash-Next the GGUF + `mmproj-BF16.gguf` on
+Flash-Next and `off` for Qwen4), optional `LOOP_PROMPT_SPLIT` (`on`: Loop4-HC's Prompt-Split), `MAX_CONTEXT`, `SPEC`,
+`VISION`, `VISION_MMPROJ`, optional `REASONING_EFFORT`, `EXTRA_ARGS` and `SLOT_SAVE_PATH` (a directory for slot
+save / restore). Mount the model files read-only: for Flash-Next the GGUF + `mmproj-BF16.gguf` on
 `/models`, the Talus pack + MTP on `/talus`, the loop adapter on `/adapter`; for Qwen4 a directory with `talus/`
 (unfused GGUF, pack, MTP runtime, expert profile) and `mmproj-BF16.gguf` on `/models`, and the adapter directory
-on `/adapter` (Titus's: `LOOP_ADAPTER=/adapter/ckpt_best_alesha_v3.safetensors`, `LOOP_PASSES=3`). Devices `/dev/kfd` and
+on `/adapter` (Titus's: `LOOP_ADAPTER=/adapter/ckpt_best_alesha_v3.safetensors`, `LOOP_PASSES=3`; Loop4-HC v3.0's,
+from its own mount: `LOOP_ADAPTER=/adapter-loop4hc/loop4hc_v30_qwen4_35b_zero_lora_fp32.safetensors`, `LOOP_PASSES=3`,
+optional `LOOP_PROMPT_SPLIT=on`, docs/LOOPED.md#loop4-hc-v30). Devices `/dev/kfd` and
 `/dev/dri`, groups video/render, `ipc: host`, memlock unlimited. Keyless talus-server refuses Host headers that
 aren't an IP or localhost, so put a reverse proxy in front that rewrites Host to `127.0.0.1` if clients use a hostname.
 

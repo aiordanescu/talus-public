@@ -432,7 +432,51 @@ fixed-order kernels below); one combine kernel finishes each bridge.
 
 ### What has been checked (Loop4-HC)
 
-LOOP4HC_CHECKS_PLACEHOLDER
+On Strix Halo (gfx1151), image `talus-strix:0.1.9-strix-c1967a9` (`deploy/strix-halo`), Qwen4-35B-A3B UD-IQ4_XS
+with the QWEN4_35B_A3B.md arguments (MTP + draft vocab, int8 KV, 262144 context, vision on), the FP32 sidecar,
+2026-12-06. Raw results and scripts: aiordanescu/llm_testing `bench/loop4hc/`.
+
+- **Kernel parity** (`tools/loop4hc/`): `make_parity_case.py` builds a random Loop4-HC sidecar (every gate, embedding
+  and bias random, so every term shows) and computes reference outputs with the adapter's own `loop4hc/modules.py`
+  (`fetch_reference.sh` pins it); `run_parity.sh` runs them through the engine's loader and `loop4hc_bridge` (entry
+  and the four mixers, K = 2, 3, 4, at 3 rows (fixed kernels) and 80 rows (hipBLAS)). 30 of 30 within 1e-3 of the
+  bridge's effect, worst 5.0e-6; Prompt-Split rows give the base back bit for bit and leave the other rows' bits
+  alone. The same harness built with `-DLOOP4HC_BREAK_FOR_TEST` (one wrong slot bias) fails 30 of 30 (worst 0.40).
+- **Loader**: a missing (`workspace_entry.q_rem_emb`), unexpected (`cross_pass_mixers.19.unexpected_bias`) and
+  wrong-shaped (`cross_pass_mixers.23.k_proj [4, 2048, 32]`) tensor are each refused, by name.
+- **Regressions**: stock Qwen4 (no adapter) and Titus's adapter at T=3 give byte-identical greedy output to the
+  previous image (`4bbb8bf`) on the four probe prompts, at the same speed.
+- **T=1 = stock**: Loop4-HC at `--loop-passes 1` is checked and left unloaded; byte-identical to stock.
+- **Speculative decoding**: Uniform T=3 and Prompt-Split T=3 with MTP drafting are byte-identical to `SPEC=off`.
+- **Coherence**: code, prose, a short reasoning answer, a 675-token prompt summary, an image ("The image contains a
+  red circle."), `reasoning_effort` medium, in both modes; LoopCD 0.15 changes the text and stays coherent.
+- **Prompt-Split**: each answer starts exactly as stock's does (the first generated token is the stock model's), then
+  departs from it.
+- **Prompt cache**: a second turn reads only its new tokens (159 reused, 31 read) and an exact resend gives the same
+  answer, in both modes; a slot file saved under Uniform is refused by a Prompt-Split engine ("config fingerprint
+  differs"), and each mode restores its own.
+- **Long prompts**: ~2.3K and ~37K-token prompts with a fact in the middle: found in every mode.
+- **GSM8K-20** (`bench/loop/gsm8k_eval.py`, one sample, server sampling): Uniform 19/20, Prompt-Split 18/20 (stock
+  on this set: 111/120 over six samples, Titus T=3 110/120): a sanity check, not a quality measurement. The card's own
+  evaluation (vLLM, 8 suites, 681 problems): stock 80.29 %, Uniform T=3 81.02 %, Prompt-Split T=3 80.86 %.
+
+Speed (MTP on; decode = 512-token greedy answers; prompt = a fresh prompt, `timings.prompt_per_second`) and memory:
+
+| Run | decode code | decode prose | prompt ~2.3K | prompt ~37K | used |
+|---|---:|---:|---:|---:|---:|
+| stock | 97.3 | 72.9 | 882 | 1,799 | 46 GiB |
+| Titus T=3 | 54.8 | 42.7 | 481 | 967 | 51 GiB |
+| **Loop4-HC Uniform T=3** | **52.4** | **37.5** | **468** | **912** | 55 GiB |
+| **Loop4-HC Prompt-Split T=3** | **52.1** | **38.2** | **487** | **1,000** | 55 GiB |
+
+(Prose decode is the least comparable column: the runs write different essays, and MTP accepts a different share of
+each.) Prompt-Split reads prompts only ~5-10 % faster than Uniform, because the prompt still runs every pass (only
+the bridges are skipped). Forking pass 0's state into the other passes instead (what the MLX runner does) would read
+a fresh prompt at stock speed; it is not done here because it is exact only on a fresh context, not on a later turn
+whose cached passes hold generated tokens.
+
+Not checked: an end-to-end logit comparison against `vllm_loop4hc`; T other than 3 on the model (the kernels are
+checked at K up to 4); the BF16 sidecar on the model; LoopCD's effect on quality.
 
 ## Value-head order
 
