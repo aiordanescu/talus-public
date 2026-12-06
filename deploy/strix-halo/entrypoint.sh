@@ -17,6 +17,8 @@
 #   LOOP_PASSES    1..8, or off (stock)       default 2 for flash-next, off for qwen4 (1 = the reference's T=1 control)
 #   LOOP_ADAPTER   adapter .safetensors (its sibling .json is read too)  default /adapter/ckpt_final.safetensors
 #   LOOP_CD_OMEGA  LoopCD-Hidden weight                                  default the checkpoint's loop_cd_omega
+#   LOOP_PROMPT_SPLIT on|off  Loop4-HC v3.0 only: prompt at stock depth, generation at T   default off (Uniform)
+# Loop4-HC v3.0 (0xBakeer/Loop4-HC-v3.0-Qwen4-35B-A3B): LOOP_ADAPTER=/adapter/loop4hc_v30_qwen4_35b_zero_lora_fp32.safetensors
 # Flash-Next mounts /models = qwen3.8-flash-next, /talus = Talus pack + MTP.
 # Qwen4 mounts /models = /opt/llm-models/qwen4-35b-a3b: talus/ = unfused GGUF, pack, MTP, profile; mmproj-BF16.gguf.
 set -euo pipefail
@@ -63,6 +65,7 @@ if [ "$LOOP_PASSES" != off ]; then
   [ -f "$LOOP_ADAPTER" ] || { echo "entrypoint: LOOP_ADAPTER $LOOP_ADAPTER not found" >&2; exit 2; }
   args+=(--loop-adapter "$LOOP_ADAPTER" --loop-passes "$LOOP_PASSES")
   if [ -n "${LOOP_CD_OMEGA:-}" ]; then args+=(--loop-cd-omega "$LOOP_CD_OMEGA"); fi
+  if [ -n "${LOOP_PROMPT_SPLIT:-}" ]; then args+=(--loop-prompt-split "$LOOP_PROMPT_SPLIT"); fi
 fi
 # shellcheck disable=SC2206
 [ -n "${EXTRA_ARGS:-}" ] && args+=($EXTRA_ARGS)
@@ -94,6 +97,6 @@ cat > /tmp/talus.json <<JSON
          "STRATA_PREFILL_STREAM_MIN": "128", "TALUS_KERNELS_LIB": "$KLIB"$env_extra}
 }
 JSON
-echo "entrypoint: talus $TALUS_COMMIT, model $MODEL, loop passes $LOOP_PASSES, max context $MAX_CONTEXT, spec $SPEC, vision $VISION" >&2
+echo "entrypoint: talus $TALUS_COMMIT, model $MODEL, loop passes $LOOP_PASSES${LOOP_PROMPT_SPLIT:+ prompt-split $LOOP_PROMPT_SPLIT}, max context $MAX_CONTEXT, spec $SPEC, vision $VISION" >&2
 cat /tmp/talus.json >&2
 exec $T/bin/talus-server --config /tmp/talus.json --host "$HOST" --port "$PORT"
