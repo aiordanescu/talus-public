@@ -55,7 +55,9 @@ Flash-Next (mounts under [Run](#run)).`--group-add` takes the host's group ids o
 
 The CI workflow runs the same two steps: `bic-strix.sh` for `kernels`, `kernels1`, `rust` + `vision` in three
 parallel jobs, then `make-image.sh` with `ROCM` = TheRock 7.14.1 for gfx1151 from AMD's public tarball
-(`therock-dist-linux-gfx1151-7.14.1.tar.gz`, pinned by SHA-256 in the workflow).
+(`therock-dist-linux-gfx1151-7.14.1.tar.gz`, pinned by SHA-256 in the workflow). The one difference from a build on the box
+itself: ggml's CPU code in the kernel library is built for the Strix Halo CPU's feature set (`GGML_CPU`, AVX-512)
+instead of `-march=native` of whatever runner CI gets.
 
 `run-build.sh` parts: `kernels` (Flash-Next, `TALUS_QWEN4EXP_SHAPE=0`), `kernels1` (Qwen4, shape 1), `rust`, `vision`, `all`.
 

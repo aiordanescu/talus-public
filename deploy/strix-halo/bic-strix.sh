@@ -8,6 +8,9 @@ PART=${1:-all}; JOBS=${JOBS:-8}
 # llama.cpp pins (the CI workflow reads these two lines)
 LLAMA_PIN=3cf03257f219afbe7334045ff7c6a06ac68c627d          # /w/llama.cpp: the engine's ggml pin
 LLAMA_VISION_PIN=a4e5552dbbb8128d5a3335b7dafba40a45a24eac   # /w/llama.cpp-vision: the encoder's
+# GGML_CPU: CMake flags for the ggml-cpu part of the kernel library. Empty = ggml's default -march=native, right when the
+# build machine is the Strix Halo; CI sets the Strix Halo CPU's features explicitly (see the workflow).
+GGML_CPU=${GGML_CPU:-}
 export DEBIAN_FRONTEND=noninteractive HOME=/w/home CARGO_HOME=/w/cargo RUSTUP_HOME=/w/rustup
 mkdir -p $HOME
 apt-get update -qq && apt-get install -y -qq build-essential cmake ninja-build git python3 curl ca-certificates file pkg-config >/dev/null
@@ -24,13 +27,13 @@ if [ "$PART" = test ]; then ( cd rust && cargo test --locked --no-fail-fast -j $
 if [ "$PART" = kernels ] || [ "$PART" = all ]; then
   echo "== strix kernels shape 0 (-j $JOBS)"
   ROCM_SDK=/rocm BUILD=build-s0 TARGETS=talus_kernels JOBS=$JOBS STALE_CHECK=0 \
-    CMAKE_EXTRA="-DSTRATA_GGML_DIR=/w/llama.cpp -DTALUS_QWEN4EXP_SHAPE=0" ./build.sh
+    CMAKE_EXTRA="-DSTRATA_GGML_DIR=/w/llama.cpp -DTALUS_QWEN4EXP_SHAPE=0 $GGML_CPU" ./build.sh
   ls -la build-s0/libtalus_kernels.so
 fi
 if [ "$PART" = kernels1 ] || [ "$PART" = all ]; then
   echo "== strix kernels shape 1 (Qwen4-35B-A3B, -j $JOBS)"
   ROCM_SDK=/rocm BUILD=build-s1 TARGETS=talus_kernels JOBS=$JOBS STALE_CHECK=0 \
-    CMAKE_EXTRA="-DSTRATA_GGML_DIR=/w/llama.cpp -DTALUS_QWEN4EXP_SHAPE=1" ./build.sh
+    CMAKE_EXTRA="-DSTRATA_GGML_DIR=/w/llama.cpp -DTALUS_QWEN4EXP_SHAPE=1 $GGML_CPU" ./build.sh
   ls -la build-s1/libtalus_kernels.so
 fi
 if [ "$PART" = rust ] || [ "$PART" = all ]; then

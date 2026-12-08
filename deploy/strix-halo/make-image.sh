@@ -19,5 +19,5 @@ cp "$(dirname "$0")/Dockerfile" "$(dirname "$0")/entrypoint.sh" $C/; chmod +x $C
 SHA=$(git -C $B rev-parse --short=7 HEAD)
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' $B/rust/Cargo.toml | head -1)
 TAG=$IMAGE:$VERSION-strix-$SHA
-cd $C && docker buildx build --build-context rocm=$ROCM --build-arg TALUS_COMMIT=$SHA -t $TAG --load . >/dev/null
+cd $C && docker buildx build --build-context rocm=$ROCM --build-arg TALUS_COMMIT=$SHA --build-arg TALUS_VERSION=$VERSION -t $TAG --load . >/dev/null
 docker images --format "{{.Repository}}:{{.Tag}} {{.Size}}" | grep -F "$TAG"

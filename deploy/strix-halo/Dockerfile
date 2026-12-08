@@ -19,11 +19,13 @@ COPY lib/ /opt/talus/lib/
 COPY data/ /opt/talus/data/
 COPY entrypoint.sh /opt/talus/entrypoint.sh
 ARG TALUS_COMMIT=unknown
+ARG TALUS_VERSION=unknown
 LABEL org.opencontainers.image.title="talus-strix" \
       org.opencontainers.image.description="Talus inference engine for AMD Strix Halo (gfx1151): Qwen3.8-Flash-Next and Qwen4-35B-A3B with MTP, loop adapters and vision. No model weights inside." \
       org.opencontainers.image.source="https://github.com/aiordanescu/talus-public" \
       org.opencontainers.image.url="https://github.com/aiordanescu/talus-public/tree/strix/deploy/strix-halo" \
       org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.version="${TALUS_VERSION}-strix-${TALUS_COMMIT}" \
       org.opencontainers.image.revision="${TALUS_COMMIT}"
 ENV TALUS_COMMIT=${TALUS_COMMIT}
 EXPOSE 8081
