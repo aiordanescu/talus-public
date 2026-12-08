@@ -8,8 +8,8 @@ PART=${1:-all}; JOBS=${JOBS:-8}
 # llama.cpp pins (the CI workflow reads these two lines)
 LLAMA_PIN=3cf03257f219afbe7334045ff7c6a06ac68c627d          # /w/llama.cpp: the engine's ggml pin
 LLAMA_VISION_PIN=a4e5552dbbb8128d5a3335b7dafba40a45a24eac   # /w/llama.cpp-vision: the encoder's
-# GGML_CPU: CMake flags for the ggml-cpu part of the kernel library. Empty = ggml's default -march=native, right when the
-# build machine is the Strix Halo; CI sets the Strix Halo CPU's features explicitly (see the workflow).
+# GGML_CPU: more CMake flags for the kernel library's ggml-cpu part. Empty = -march=native, right when the build machine
+# is the Strix Halo; CI passes -DSTRATA_GGML_MARCH=<the Strix Halo's -march=native expansion> (see the workflow).
 GGML_CPU=${GGML_CPU:-}
 export DEBIAN_FRONTEND=noninteractive HOME=/w/home CARGO_HOME=/w/cargo RUSTUP_HOME=/w/rustup
 mkdir -p $HOME
