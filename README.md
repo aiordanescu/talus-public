@@ -8,6 +8,8 @@ serves each model through an OpenAI-compatible HTTP API.
 
 ## This fork: what it adds to upstream Talus
 
+**Walkthrough:** [Qwen4 on Strix Halo with Talus: fast first, then deeper](docs/guides/qwen4-fast-then-deeper.md), from a fresh Strix Halo to stock and looped Qwen4-35B-A3B in about 45 minutes.
+
 This is [aiordanescu/talus-public](https://github.com/aiordanescu/talus-public), a fork of
 [nsbradley88/talus-public](https://github.com/nsbradley88/talus-public) (Talus v0.1.9). The `strix` branch has
 everything below on top of upstream; `main` mirrors upstream. Everything here is experimental and tested on one Strix

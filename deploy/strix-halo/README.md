@@ -9,6 +9,9 @@ One Docker image for gfx1151 (Strix Halo, 128 GB) that serves either model with 
 
 Vision is kva19's strata-vision encoder + GENI path (nsbradley88/talus-public#7, docs/VISION.md).
 
+New to this image? [docs/guides/qwen4-fast-then-deeper.md](../../docs/guides/qwen4-fast-then-deeper.md) walks through it step by step:
+the Qwen4-35B-A3B files, a first stock run with a speed measurement, then the looped adapter.
+
 ## Work dir layout (`WORK`, default `~/talus-looped`)
 
 ```
