@@ -1,0 +1,148 @@
+# Builds the Strix Halo all-features image (deploy/strix-halo/) on GitHub-hosted runners and publishes it on GHCR:
+#   ghcr.io/aiordanescu/talus-strix:<version>-strix-<sha7>   (immutable, one per commit)
+#   ghcr.io/aiordanescu/talus-strix:strix                    (rolling: the newest build of the strix branch)
+# The compile needs no GPU. Same scripts as a hand build: bic-strix.sh compiles in ubuntu:24.04 with TheRock ROCm
+# mounted at /rocm (kernels for both model shapes, Rust host, vision encoder: three parallel jobs), make-image.sh
+# assembles and builds the image, then a no-GPU check (binaries start, every library resolves) runs before the push.
+# Pushes happen only for the strix branch; a manual run on another branch builds and checks without pushing.
+name: strix-halo-image
+on:
+  workflow_dispatch:
+  push:
+    branches: [strix]
+    paths:
+      - "src/**"
+      - "include/**"
+      - "cmake/**"
+      - "CMakeLists.txt"
+      - "build.sh"
+      - "third_party/**"
+      - "rust/**"
+      - "tools/vision/**"
+      - "data/**"
+      - "deploy/strix-halo/**"
+      - "!deploy/strix-halo/README.md"
+      - ".github/workflows/strix-halo-image.yml"
+permissions:
+  contents: read
+concurrency:
+  group: strix-halo-image-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  # TheRock ROCm 7.14.1 for gfx1151, AMD's public tarball (the same file the hand-built images use)
+  ROCM_URL: https://repo.amd.com/rocm/tarball-multi-arch/therock-dist-linux-gfx1151-7.14.1.tar.gz
+  ROCM_SHA256: c40e8f2bd6630a7d11557c762b99c6fa8afb04c9bd0e51ed1675ee1ca24afb00
+  IMAGE: ghcr.io/aiordanescu/talus-strix
+  JOBS: 4
+jobs:
+  build:
+    name: build ${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { part: kernels, rocm: true, out: "w/strix/build-s0/libtalus_kernels.so" }
+          - { part: kernels1, rocm: true, out: "w/strix/build-s1/libtalus_kernels.so" }
+          - { part: host, rocm: false, out: "w/strix/rust/target/release/talus-server\nw/strix/rust/target/release/talus-cli\nw/strix/build-vision/bin/strata-vision" }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: w/strix
+          persist-credentials: false
+      - name: Free disk space
+        if: matrix.rocm
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: Fetch the llama.cpp pins (bic-strix.sh checks them)
+        run: |
+          s=w/strix/deploy/strix-halo/bic-strix.sh
+          pin() { mkdir -p "$1" && git -C "$1" init -q && git -C "$1" fetch -q --depth 1 https://github.com/ggml-org/llama.cpp "$2" \
+                  && git -C "$1" -c advice.detachedHead=false checkout -q FETCH_HEAD; }
+          pin w/llama.cpp "$(sed -n 's/^LLAMA_PIN=\([0-9a-f]*\).*/\1/p' $s)"
+          if [ "${{ matrix.part }}" = host ]; then pin w/llama.cpp-vision "$(sed -n 's/^LLAMA_VISION_PIN=\([0-9a-f]*\).*/\1/p' $s)"; fi
+      - name: Fetch the pinned ROCm (TheRock 7.14.1 gfx1151)
+        if: matrix.rocm
+        run: |
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/therock.tgz" "$ROCM_URL"
+          echo "$ROCM_SHA256  $RUNNER_TEMP/therock.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/rocm" && tar -xzf "$RUNNER_TEMP/therock.tgz" -C "$RUNNER_TEMP/rocm" && rm "$RUNNER_TEMP/therock.tgz"
+          df -h /
+      - name: Build (bic-strix.sh ${{ matrix.part }})
+        run: |
+          rocm=(); [ "${{ matrix.rocm }}" = true ] && rocm=(-v "$RUNNER_TEMP/rocm:/rocm:ro")
+          parts=${{ matrix.part }}; [ "$parts" = host ] && parts="rust vision"
+          for p in $parts; do
+            docker run --rm -e JOBS=$JOBS -v "$PWD/w:/w" "${rocm[@]}" ubuntu:24.04 bash /w/strix/deploy/strix-halo/bic-strix.sh $p
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.part }}
+          path: ${{ matrix.out }}
+          if-no-files-found: error
+          retention-days: 7
+
+  image:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: w/strix
+          persist-credentials: false
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: actions/download-artifact@v4
+        with: { name: kernels, path: w/strix/build-s0 }
+      - uses: actions/download-artifact@v4
+        with: { name: kernels1, path: w/strix/build-s1 }
+      - uses: actions/download-artifact@v4
+        with: { name: host, path: w/strix }
+      - name: Fetch the pinned ROCm (only lib/ and the license texts go into the image)
+        run: |
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/therock.tgz" "$ROCM_URL"
+          echo "$ROCM_SHA256  $RUNNER_TEMP/therock.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/rocm" && tar -xzf "$RUNNER_TEMP/therock.tgz" -C "$RUNNER_TEMP/rocm" ./lib ./share/doc
+          rm "$RUNNER_TEMP/therock.tgz"; df -h /
+      - name: Build the image (make-image.sh)
+        run: |
+          WORK=$PWD/w ROCM=$RUNNER_TEMP/rocm IMAGE=$IMAGE w/strix/deploy/strix-halo/make-image.sh
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' w/strix/rust/Cargo.toml | head -1)
+          echo "TAG=$IMAGE:$v-strix-$(git -C w/strix rev-parse --short=7 HEAD)" >> "$GITHUB_ENV"
+          df -h /
+      - name: "Check without a GPU: binaries start, every library resolves, labels"
+        run: |
+          docker run --rm --entrypoint /bin/bash "$TAG" -c '
+            set -u
+            export LD_LIBRARY_PATH=/opt/rocm/lib:/opt/rocm/lib/rocm_sysdeps/lib:/opt/rocm/lib/llvm/lib
+            T=/opt/talus/bin; fail=0
+            $T/talus-cli --version || fail=1
+            $T/talus-cli --help >/dev/null || fail=1
+            $T/talus-server --help >/dev/null || fail=1
+            $T/strata-vision 2>&1 | grep -q "^usage: strata-vision" || { echo "strata-vision: no usage line"; fail=1; }
+            n=0; bad=0
+            for f in $T/* /opt/talus/lib/s*/*.so $(find /opt/rocm/lib -type f -name "*.so*"); do
+              n=$((n+1)); m=$(ldd "$f" 2>&1 | grep "not found") && { bad=$((bad+1)); echo "UNRESOLVED $f:"; echo "$m"; }
+            done
+            echo "ldd: $n files, $bad with unresolved libraries"
+            [ $bad = 0 ] && [ $fail = 0 ]'
+          docker inspect -f '{{json .Config.Labels}}' "$TAG"
+          docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$TAG" | grep -qx "$(git -C w/strix rev-parse --short=7 HEAD)"
+          docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep -F "$TAG"
+      - name: Push (strix branch only)
+        if: github.ref == 'refs/heads/strix'
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker tag "$TAG" "$IMAGE:strix"
+          docker push -q "$TAG"
+          docker push -q "$IMAGE:strix"
+          echo "### Published" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`$TAG\` and \`$IMAGE:strix\`" >> "$GITHUB_STEP_SUMMARY"
