@@ -11,8 +11,12 @@ of the model three times per token, and compare the answers and the speed.
 | OS | Linux |
 | Hardware | AMD Ryzen AI Max+ 395 (Radeon 8060S, gfx1151), 128 GB |
 
-Everything here is experimental. It was tested on one 128 GB Ryzen AI Max+ 395 machine on 2026-12-08 with image
-`ghcr.io/aiordanescu/talus-strix:0.1.9-strix-d029141`. The numbers you see below are from that run.
+Everything here is experimental. On 2026-12-08, Act 1 and Act 2 were run end to end from this guide's text on one
+128 GB Ryzen AI Max+ 395 machine with the published image `ghcr.io/aiordanescu/talus-strix:0.1.9-strix-d029141`.
+The outputs and numbers below are from those runs. Not tested: the [variations](#variations) on this build (their
+speeds are from earlier builds), Podman, a machine with the default GPU memory limit, the one-time preparation in
+step 2 on a fresh machine (it was re-run on the test machine's downloads and reproduced the tested files), and the
+`--group-add` lines on a machine whose GPU device nodes are not open to every user.
 
 ## What you'll learn
 
@@ -262,7 +266,8 @@ until curl -sf http://127.0.0.1:8081/health >/dev/null; do sleep 5; done; echo r
 ```
 
 On the test machine it was ready about 10 s after the start, with the files already in the page cache. A first
-start from disk takes longer. The log shows the run config and the load:
+start from disk takes longer. The log shows the run config and the load (the speed in the `loaded` line depends on
+whether the files were cached):
 
 ```bash
 docker logs talus 2>&1 | grep -E "entrypoint:|loaded|VRAM free"
@@ -270,8 +275,11 @@ docker logs talus 2>&1 | grep -E "entrypoint:|loaded|VRAM free"
 
 ```
 entrypoint: talus d029141, model qwen4, loop passes off, max context 262144, spec on, vision on
-talus generate: loaded 16.25 GiB at 36.26 GiB/s
+talus generate: 132 MiB of weights loaded from /models/talus/pack in 0.1 s (412 canonical tensors skipped: served natively)
+talus mtp: draft layer loaded, 583 MiB of VRAM (experts 216, dense 66), files read in 0.14 s (1998 MiB/s)
+talus generate: loaded 16.25 GiB at 7.31 GiB/s
 talus serve: 77947 MiB of VRAM free with everything loaded
+strata-vision: model files loaded in 0.6 s
 ```
 
 ### Send a request and measure the speed
@@ -315,7 +323,7 @@ ask "Write a Python module that implements an LRU cache class with get, put and 
 ask "Write a three-paragraph essay about how lighthouses changed coastal life in the nineteenth century."
 ```
 
-What we measured on the test machine:
+What we measured on the test machine (first run):
 
 | Prompt | Decode tok/s | Tokens | Drafts kept |
 |---|---:|---:|---:|
@@ -323,8 +331,10 @@ What we measured on the test machine:
 | code (LRU cache) | 97.3 | 512 | 310 of 426 |
 | prose (lighthouse essay) | 73.0 | 500 | 183 of 292 |
 
-Your numbers will vary a little with the machine, its power limit and what else runs on it. Greedy decoding gives
-the same text on every run of the same build.
+Greedy decoding gives the same answer text and the same token count on every run of the same build. The draft counts
+are not exact: they vary a little from run to run (a second run kept 309 of 430 code drafts instead of 310 of 426), and
+the speed with them, by a percent or two. Your speeds will also vary with the machine, its power limit and what else
+runs on it.
 
 ### Why code is faster than prose
 
@@ -332,8 +342,8 @@ Talus does not run the full model once per token. Two drafters guess the next fe
 MTP (multi-token prediction) head, and a suffix drafter that copies a continuation when the last tokens already
 appeared earlier in the context. The full model then checks up to 5 guesses in one pass and keeps the ones it would
 have written itself, so the output is exactly what plain decoding would give. Code is predictable: names, brackets
-and indentation repeat, so more guesses are kept (310 of 426 above) and each pass of the full model yields more
-tokens. Prose is less predictable (183 of 292 kept), so it gains less. [MODELS.md](../MODELS.md) describes the
+and indentation repeat, so more guesses are kept (about 73 % above) and each pass of the full model yields more
+tokens. Prose is less predictable (about 63 % kept), so it gains less. [MODELS.md](../MODELS.md) describes the
 drafting settings.
 
 ## Act 2, depth: the looped adapter
@@ -414,6 +424,10 @@ behavior, not that one is better. The code and prose prompts:
 | reasoning question | 90.8 | 60.8 |
 | code (LRU cache) | 97.3 | 54.5 |
 | prose (lighthouse essay) | 73.0 | 42.8 |
+
+A second run of both acts gave the same answers and token counts, at 89.0 / 97.3 / 73.0 tok/s stock and
+63.6 / 54.0 / 42.7 at 3 passes; only the draft counts differed (for example 148 of 190 instead of 144 of 185 on the
+reasoning question).
 
 ### Variations
 
