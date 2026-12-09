@@ -38,8 +38,13 @@ Flash-Next).
        --out Qwen4-35B-A3B-UD-IQ4_XS-talus.gguf
    ```
 3. Pack: `python tools/iq_pack.py --gguf Qwen4-35B-A3B-UD-IQ4_XS-talus.gguf --out pack --compat-bf16`
-4. MTP runtime, from the MTP GGUF sidecar (`MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf` in Unsloth's repository, or
-   `mtp-Qwen4-35B-A3B-Q8_0.gguf` in ggml-org's): `python tools/mtp_qwen4_rt.py --gguf <sidecar> --out mtp/rt`
+4. MTP runtime, from the MTP GGUF sidecar: `python tools/mtp_qwen4_rt.py --gguf <sidecar> --out mtp/rt`. Use a sidecar
+   of Qwen's 2026-12-07 MTP head (`Qwen/Qwen4-35B-A3B` `e45bb9529f2e`, main weights unchanged), preferably the BF16
+   one: `mtp-Qwen4-35B-A3B-BF16.gguf` from `ggml-org/Qwen4-35B-A3B-GGUF` at `a13293c9b6e0` (SHA-256 `1897fef7...`).
+   Its Q8_0 file there, and Unsloth's `MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf` from `252c8a4e6592` on (the same tensors byte
+   for byte), hold the same head but with the hyper-connection weights rounded to Q8_0, which the drafter keeps in BF16.
+   Sidecars made before 2026-12-07 (ggml-org's `Qwen4-35B-A3B-GGUF-old`) hold the first head. Measured on gfx1151 with
+   the 2026-12-07 head: see [Speed](#mtp-head-2026-12-07).
 5. Expert profile: every expert fits the cache, so any ranking of all 40 x 256 (layer, expert) pairs works; verify
    windows need one. A profile ranking them in index order is the `STRP` header
    (`1, 40, 256, 10240, 10240`), the pairs, then the 40 x 256 int32 rank table (`include/strata/core/expert_cache.hpp`).
@@ -57,3 +62,24 @@ pack's (`<pack>/tokenizer`); the vocabulary is Flash-Next's, `tokenizer.ggml.pre
 llama.cpp's `ignore_merges`), and the reasoning and tool tags are written USER_DEFINED as in Flash-Next's GGUF.
 
 The chat template is the model's own. Its `reasoning_effort` accepts `xhigh`, `high`, `low` and `off` (not `medium`).
+
+## MTP head (2026-12-07)
+
+Qwen replaced the model's MTP layer on 2026-12-07 (`Qwen/Qwen4-35B-A3B` `e45bb9529f2e`; `c93e56b88723` only dates the
+README). Same engine (`talus-strix:0.1.9-strix-c1967a9`), same files except `mtp/rt`, on one 128 GB Strix Halo box,
+2026-12-08: 512-token greedy code and prose answers, thinking off, 3 runs after a warm-up, medians (decode tok/s,
+drafts kept / drafted an answer):
+
+| Run | MTP head | code | prose | code drafts | prose drafts |
+|---|---|---:|---:|---:|---:|
+| stock | first | 98.0 | 72.9 | 310 / 423 | 183 / 292 |
+| | 2026-12-07 | **124.1** | 73.5 | 378 / 504 | 222 / 514 |
+| Titus T=3 | first | 54.8 | 42.7 | 293 / 445 | 184 / 285 |
+| | 2026-12-07 | **66.7** | 42.2 | 358 / 538 | 219 / 548 |
+| Loop4-HC Uniform T=3 | first | 52.4 | 37.6 | 304 / 436 | 154 / 242 |
+| | 2026-12-07 | **65.2** | 37.7 | 368 / 520 | 198 / 515 |
+
+Every answer (these two, a short one and one after a 675-token prompt) has the same text with either head: drafts only
+propose. The first head's runtime is from ggml-org's `Qwen4-35B-A3B-GGUF-old` Q8_0 sidecar, the new one's from
+ggml-org's BF16 sidecar at `a13293c9b6e0` (see Files). Code gains 22-27 %; on prose the new head is right more often
+but guesses much more under the same `--spec 5` and cost rule, and comes out level.

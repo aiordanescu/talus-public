@@ -13,7 +13,10 @@ of the model three times per token, and compare the answers and the speed.
 
 Everything here is experimental. On 2026-12-08, Act 1 and Act 2 were run end to end from this guide's text on one
 128 GB Ryzen AI Max+ 395 machine with the published image `ghcr.io/aiordanescu/talus-strix:0.1.9-strix-d029141`.
-The outputs and numbers below are from those runs. Not tested: the [variations](#variations) on this build (their
+The outputs and numbers below are from those runs, except the speeds and draft counts: on 2026-12-09 we moved
+the guide to Qwen's updated MTP head (step 1), which writes the same answers faster, and re-measured them with the
+same requests on the same machine (image `talus-strix:0.1.9-strix-c1967a9`, the engine code of `d029141`; three
+runs, medians). Not tested: the [variations](#variations) on this build (their
 speeds are from earlier builds), Podman, a machine with the default GPU memory limit, the one-time preparation in
 step 2 on a fresh machine (it was re-run on the test machine's downloads and reproduced the tested files), and the
 `--group-add` lines on a machine whose GPU device nodes are not open to every user.
@@ -85,7 +88,7 @@ huggingface_hub`). No Hugging Face account or token is needed: every file is pub
 | Unsloth's `UD-IQ4_XS` GGUF (two files) | 32 GB |
 | The Talus copy of it, written in step 2 | 31 GB |
 | The image | 10 GB |
-| MTP sidecar, vision projector, Talus pack and MTP runtime | 4 GB |
+| MTP sidecar, vision projector, Talus pack and MTP runtime | 6 GB |
 | Titus's adapter | 0.1 GB |
 
 **Model files.** All from Hugging Face, each pinned to the revision we tested. The repositories have moved on since,
@@ -95,8 +98,15 @@ and some file names now point at newer files, so use the revisions shown.
 |---|---|---|---|
 | `UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf`, `UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf` (weights) | [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) | `85a51187d937d87d799be9a10fa30732ee31432c` | Apache-2.0 |
 | `mmproj-BF16.gguf` (vision projector) | [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) | same | Apache-2.0 |
-| `mtp-Qwen4-35B-A3B-Q8_0.gguf` (MTP drafter head) | [ggml-org/Qwen4-35B-A3B-GGUF-old](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF-old) | `139730111990ae9f6dee8c4660d15a3b7a127c95` | Apache-2.0 |
+| `mtp-Qwen4-35B-A3B-BF16.gguf` (MTP drafter head, Qwen's 2026-12-07 update) | [ggml-org/Qwen4-35B-A3B-GGUF](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF) | `a13293c9b6e09d4a3d767b3f5cad8e0b8491eb11` | Apache-2.0 |
 | `ckpt_best_alesha_v3.safetensors` + `ckpt_best_alesha_v3.json` (Titus's looped adapter) | [sliderforthewin/Looped-Qwen4-35B-A3B](https://huggingface.co/sliderforthewin/Looped-Qwen4-35B-A3B) | `7b08957d6bf36562a825e3c248285c37f6c361b6` | MIT |
+
+**The MTP head.** Qwen updated the model's MTP (multi-token prediction) layer on 2026-12-07
+([Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) `e45bb9529f2e`; the main weights are unchanged).
+ggml-org's file above is that head: its `.src_sha` names the commit, and its weights match Qwen's. Sidecars made
+before 2026-12-07 (ggml-org's `Qwen4-35B-A3B-GGUF-old`, for one) hold the first head, which drafts less well. Take
+the BF16 file: in the newer Q8_0 one, llama.cpp's converter also rounds the hyper-connection weights to Q8_0, which
+the drafter keeps in BF16. Step 2 rounds the projections to Q8_0 itself, to the same bytes as the Q8_0 file.
 
 The English draft vocabulary and the other small data files the drafter needs are already in the image
 (`/opt/talus/data`).
@@ -115,8 +125,8 @@ hf download unsloth/Qwen4-35B-A3B-GGUF \
   mmproj-BF16.gguf \
   --revision 85a51187d937d87d799be9a10fa30732ee31432c --local-dir $MODELS/qwen4-35b-a3b
 
-hf download ggml-org/Qwen4-35B-A3B-GGUF-old mtp-Qwen4-35B-A3B-Q8_0.gguf \
-  --revision 139730111990ae9f6dee8c4660d15a3b7a127c95 --local-dir $MODELS/qwen4-35b-a3b
+hf download ggml-org/Qwen4-35B-A3B-GGUF mtp-Qwen4-35B-A3B-BF16.gguf \
+  --revision a13293c9b6e09d4a3d767b3f5cad8e0b8491eb11 --local-dir $MODELS/qwen4-35b-a3b
 
 hf download sliderforthewin/Looped-Qwen4-35B-A3B \
   ckpt_best_alesha_v3.safetensors ckpt_best_alesha_v3.json \
@@ -129,14 +139,14 @@ A download that stops resumes when you run the same command again.
 
 ```bash
 cd $MODELS && sha256sum qwen4-35b-a3b/UD-IQ4_XS/*.gguf qwen4-35b-a3b/mmproj-BF16.gguf \
-  qwen4-35b-a3b/mtp-Qwen4-35B-A3B-Q8_0.gguf looped-qwen4/titus/ckpt_best_alesha_v3.*
+  qwen4-35b-a3b/mtp-Qwen4-35B-A3B-BF16.gguf looped-qwen4/titus/ckpt_best_alesha_v3.*
 ```
 
 ```
 513d029c8c267ee07c9d6742dd9958629bb73d4046604524ce3a6734b813120c  qwen4-35b-a3b/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
 419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4  qwen4-35b-a3b/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf
 db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e  qwen4-35b-a3b/mmproj-BF16.gguf
-2e991bee633773a690a43043c212d24e92baff78075b1c76254e04e7b45c4f9c  qwen4-35b-a3b/mtp-Qwen4-35B-A3B-Q8_0.gguf
+1897fef74c257e268b30741b90b53437ffeaaab75fc1b25edfb3aebbf67520b9  qwen4-35b-a3b/mtp-Qwen4-35B-A3B-BF16.gguf
 c5c8f6f8e7a11d5189907bad32c18eab99f6aa59c918f5f86c9235837a5f1d1f  looped-qwen4/titus/ckpt_best_alesha_v3.json
 cd1328a223cf9e8b30da5f44c8b051d909de5a1e7e6abf6f1cc3fb963c968494  looped-qwen4/titus/ckpt_best_alesha_v3.safetensors
 ```
@@ -190,7 +200,7 @@ mkdir -p $M/talus && cd $M/talus
 python $T/qwen4_unfuse.py --gguf $M/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf \
   --out Qwen4-35B-A3B-UD-IQ4_XS-talus.gguf
 python $T/iq_pack.py --gguf Qwen4-35B-A3B-UD-IQ4_XS-talus.gguf --out pack --compat-bf16
-python $T/mtp_qwen4_rt.py --gguf $M/mtp-Qwen4-35B-A3B-Q8_0.gguf --out mtp/rt
+python $T/mtp_qwen4_rt.py --gguf $M/mtp-Qwen4-35B-A3B-BF16.gguf --out mtp/rt
 python /path/to/work/make_profile.py
 ```
 
@@ -210,7 +220,7 @@ compat-bf16: 302 tensors, 0.65 GiB; expert and PLE table bytes unchanged
 ```
 $MODELS/qwen4-35b-a3b/
   mmproj-BF16.gguf
-  mtp-Qwen4-35B-A3B-Q8_0.gguf
+  mtp-Qwen4-35B-A3B-BF16.gguf
   UD-IQ4_XS/                                 the download (the server does not read it)
   talus/
     Qwen4-35B-A3B-UD-IQ4_XS-talus.gguf
@@ -313,7 +323,7 @@ ask "Name three prime numbers greater than 100 and explain in one sentence how y
 Three prime numbers greater than 100 are **101**, **103**, and **107**. To verify each, I checked that none of
 them is divisible by any prime number less than or equal to their square root (roughly 10), meaning I tested
 divisibility by 2, 3, 5, and 7 — and none divided evenly, confirming each is prime.
---- decode 90.8 tok/s, 86 tokens, 48 of 67 drafts kept
+--- decode 99.1 tok/s, 86 tokens, 57 of 92 drafts kept
 ```
 
 Now code, then prose:
@@ -323,17 +333,21 @@ ask "Write a Python module that implements an LRU cache class with get, put and 
 ask "Write a three-paragraph essay about how lighthouses changed coastal life in the nineteenth century."
 ```
 
-What we measured on the test machine (first run):
+What we measured on the test machine (medians of three runs):
 
 | Prompt | Decode tok/s | Tokens | Drafts kept |
 |---|---:|---:|---:|
-| reasoning question | 90.8 | 86 | 48 of 67 |
-| code (LRU cache) | 97.3 | 512 | 310 of 426 |
-| prose (lighthouse essay) | 73.0 | 500 | 183 of 292 |
+| reasoning question | 99.1 | 86 | 57 of 92 |
+| code (LRU cache) | 124.1 | 512 | 378 of 504 |
+| prose (lighthouse essay) | 73.5 | 500 | 222 of 514 |
+
+With the first MTP head (the sidecars made before 2026-12-07) the same three ran at 90.8, 97.3 and 73.0 tok/s, with 48
+of 67, 310 of 426 and 183 of 292 drafts kept: the new head is about 27 % faster on code and the same on prose, where
+it is right more often but also guesses much more.
 
 Greedy decoding gives the same answer text and the same token count on every run of the same build. The draft counts
-are not exact: they vary a little from run to run (a second run kept 309 of 430 code drafts instead of 310 of 426), and
-the speed with them, by a percent or two. Your speeds will also vary with the machine, its power limit and what else
+are not exact: they can vary a little from run to run (at 3 passes the reasoning question kept 168 of 229, 169 of 224
+and 169 of 225 drafts in three runs), and the speed with them, by a percent or two. Your speeds will also vary with the machine, its power limit and what else
 runs on it.
 
 ### Why code is faster than prose
@@ -342,8 +356,8 @@ Talus does not run the full model once per token. Two drafters guess the next fe
 MTP (multi-token prediction) head, and a suffix drafter that copies a continuation when the last tokens already
 appeared earlier in the context. The full model then checks up to 5 guesses in one pass and keeps the ones it would
 have written itself, so the output is exactly what plain decoding would give. Code is predictable: names, brackets
-and indentation repeat, so more guesses are kept (about 73 % above) and each pass of the full model yields more
-tokens. Prose is less predictable (about 63 % kept), so it gains less. [MODELS.md](../MODELS.md) describes the
+and indentation repeat, so more guesses are kept (about 75 % above) and each pass of the full model yields more
+tokens. Prose is less predictable (about 43 % kept), so it gains less. [MODELS.md](../MODELS.md) describes the
 drafting settings.
 
 ## Act 2, depth: the looped adapter
@@ -412,7 +426,7 @@ ask "Name three prime numbers greater than 100 and explain in one sentence how y
 **How the check works:** To verify a number *n* is prime, you only need to test divisibility by all prime numbers
 less than or equal to √*n*. Since √107 ≈ 10.3, we only need to check 2, 3, 5, and 7 — and none of them divide evenly
 into any of these three numbers, confirming they are prime.
---- decode 60.8 tok/s, 226 tokens, 144 of 185 drafts kept
+--- decode 72.5 tok/s, 226 tokens, 169 of 224 drafts kept
 ```
 
 Both answers are correct. The looped one checks each number on its own, with its square root, and explains the rule,
@@ -421,26 +435,26 @@ behavior, not that one is better. The code and prose prompts:
 
 | Prompt | Stock tok/s | 3 passes tok/s |
 |---|---:|---:|
-| reasoning question | 90.8 | 60.8 |
-| code (LRU cache) | 97.3 | 54.5 |
-| prose (lighthouse essay) | 73.0 | 42.8 |
+| reasoning question | 99.1 | 72.5 |
+| code (LRU cache) | 124.1 | 66.7 |
+| prose (lighthouse essay) | 73.5 | 42.2 |
 
-A second run of both acts gave the same answers and token counts, at 89.0 / 97.3 / 73.0 tok/s stock and
-63.6 / 54.0 / 42.7 at 3 passes; only the draft counts differed (for example 148 of 190 instead of 144 of 185 on the
-reasoning question).
+All three runs of both acts gave the same answers and token counts; only some draft counts at 3 passes differed. With
+the first MTP head, 3 passes ran at 60.8 / 54.5 / 42.8 tok/s.
 
 ### Variations
 
-Change only the environment and the adapter mount. Speeds are decode tok/s for code / prose from
-[LOOPED.md](../LOOPED.md#qwen4-35b-a3b), measured the same way on the same machine with earlier builds:
+Change only the environment and the adapter mount. Speeds are decode tok/s for code / prose, measured the same way on
+the same machine: stock, Titus at 3 passes and Loop4-HC Uniform with the 2026-12-07 MTP head (this guide's runs), the
+other rows from [LOOPED.md](../LOOPED.md#qwen4-35b-a3b) with the first head and earlier builds:
 
 | Run | Settings | Code / prose tok/s |
 |---|---|---|
-| stock | `LOOP_PASSES=off` | 97.3 / 72.9 |
+| stock | `LOOP_PASSES=off` | 124.1 / 73.5 |
 | Titus, 2 passes | `LOOP_PASSES=2`, same adapter | 69.9 / 50.9 |
-| Titus, 3 passes | `LOOP_PASSES=3` | 54.6 / 42.7 |
+| Titus, 3 passes | `LOOP_PASSES=3` | 66.7 / 42.2 |
 | xupremix, 2 passes | [xupremix/Looped-Qwen4-35B-A3B](https://huggingface.co/xupremix/Looped-Qwen4-35B-A3B) `ckpt_final.safetensors` + `.json` (revision `563e1c1`) on `/adapter`, `LOOP_ADAPTER=/adapter/ckpt_final.safetensors`, `LOOP_PASSES=2` | 68.0 / 49.0 |
-| Loop4-HC v3.0, 3 passes | [0xBakeer/Loop4-HC-v3.0-Qwen4-35B-A3B](https://huggingface.co/0xBakeer/Loop4-HC-v3.0-Qwen4-35B-A3B) `loop4hc_v30_qwen4_35b_zero_lora_fp32.safetensors` + `.json` (revision `4799cbc`) on `/adapter-loop4hc`, `LOOP_ADAPTER=/adapter-loop4hc/loop4hc_v30_qwen4_35b_zero_lora_fp32.safetensors`, `LOOP_PASSES=3` | 52.4 / 37.5 |
+| Loop4-HC v3.0, 3 passes | [0xBakeer/Loop4-HC-v3.0-Qwen4-35B-A3B](https://huggingface.co/0xBakeer/Loop4-HC-v3.0-Qwen4-35B-A3B) `loop4hc_v30_qwen4_35b_zero_lora_fp32.safetensors` + `.json` (revision `4799cbc`) on `/adapter-loop4hc`, `LOOP_ADAPTER=/adapter-loop4hc/loop4hc_v30_qwen4_35b_zero_lora_fp32.safetensors`, `LOOP_PASSES=3` | 65.2 / 37.7 |
 | Loop4-HC v3.0, Prompt-Split | the same, plus `LOOP_PROMPT_SPLIT=on` (the prompt runs at stock depth, generated tokens at 3 passes) | 52.1 / 38.2 |
 
 Notes from LOOPED.md: xupremix's adapter at 2 passes thinks about four times as long on GSM8K problems, so an answer

@@ -2,8 +2,11 @@
 
     python tools/mtp_qwen4_rt.py --gguf mtp-Qwen4-35B-A3B-Q8_0.gguf --out <dir>/rt
 
-The sidecar (ggml-org/Qwen4-35B-A3B-GGUF `mtp-Qwen4-35B-A3B-Q8_0.gguf`, or unsloth's `MTP/` copy) is a qwen4exp file
-whose only block is the MTP layer, `blk.<n>.*` plus `blk.<n>.nextn.*`, written by llama.cpp's converter.  The engine's
+The sidecar (ggml-org/Qwen4-35B-A3B-GGUF `mtp-Qwen4-35B-A3B-BF16.gguf` or `-Q8_0.gguf`, or unsloth's `MTP/` copy) is
+a qwen4exp file whose only block is the MTP layer, `blk.<n>.*` plus `blk.<n>.nextn.*`, written by llama.cpp's
+converter.  Use one made from Qwen's 2026-12-07 MTP head (Qwen/Qwen4-35B-A3B e45bb9529f2e; ggml-org's @a13293c9b6e0),
+preferably the BF16 file: the newer converter stores the hyper-connection weights of its Q8_0 file in Q8_0, and they
+are written BF16 here, so the BF16 file keeps them exact; the projections come out the same bytes from either.  The engine's
 drafter (src/core/mtp.cpp) reads the checkpoint's `mtp.*` tensors as tools/mtp_rt.py lays them out, so this maps one
 onto the other (the same computation; upstream Strata #7774's tools/mtp_qwen4_rt.py does the same mapping):
 
@@ -17,8 +20,8 @@ onto the other (the same computation; upstream Strata #7774's tools/mtp_qwen4_rt
   mlp.gate / mlp.shared_expert*       <- ffn_gate_inp / ffn_{gate,up,down}_shexp, ffn_gate_inp_shexp
 
 Norm weights: the converter already stores the Gemma-style 1 + w that mtp_rt.py adds, so they are written as they are.
-Projections are re-quantized to Q8_0 (their source is Q8_0 already, so this is a byte-exact copy for those), the
-hyper-connection and router weights written BF16.  The routed experts become the engine's Q2_0 blobs (mtp_pack.py's
+Projections are quantized to Q8_0 (from a Q8_0 source this is a byte-exact copy; from BF16, the same bytes as the
+converter's Q8_0), the hyper-connection and router weights written BF16.  The routed experts become the engine's Q2_0 blobs (mtp_pack.py's
 error-minimizing Q2_0 over the dequantized sidecar values), H / FF / experts from the file.  No model runs here.
 """
 from __future__ import annotations
